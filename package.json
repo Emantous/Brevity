@@ -1,7 +1,7 @@
 {
   "name": "brevity",
   "displayName": "Brevity",
-  "description": "Adds an RTK command-routing skill for GitHub Copilot CLI.",
+  "description": "Locally installs an RTK command-routing skill for GitHub Copilot CLI.",
   "version": "0.0.1",
   "publisher": "EmantTools",
   "repository": {
@@ -23,16 +23,8 @@
         "title": "Activate Brevity"
       },
       {
-        "command": "brevity.installPersonalSkill",
-        "title": "Install Brevity Personal Command Skill"
-      },
-      {
-        "command": "brevity.useWorkspaceSkill",
-        "title": "Use Brevity Workspace Command Skill"
-      },
-      {
-        "command": "brevity.disableSkill",
-        "title": "Disable Brevity Command Skill"
+        "command": "brevity.remove",
+        "title": "Remove Brevity from This Workspace"
       }
     ]
   },

@@ -24,7 +24,7 @@ test('personal Copilot skill directory follows COPILOT_HOME or the default user 
 	);
 });
 
-test('personal Copilot skill installs idempotently and removes only its own file', async () => {
+test('personal Copilot skill cleanup removes only the legacy Brevity skill', async () => {
 	const home = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'brevity-personal-skill-test-'));
 	const personalSkillDirectory = path.join(home, '.copilot', 'skills');
 	const targetPath = path.join(personalSkillDirectory, 'brevity-command-routing', 'SKILL.md');
@@ -36,22 +36,8 @@ test('personal Copilot skill installs idempotently and removes only its own file
 	});
 
 	try {
-		assert.deepEqual(await manager.installPersonal(), [{
-			path: targetPath,
-			installed: true,
-			conflict: false,
-		}]);
-		const installedContent = await fsPromises.readFile(targetPath, 'utf8');
-		assert.ok(installedContent.includes(SKILL_MARKER));
-		assert.ok(installedContent.includes(`'${rtkExecutablePath}' git log --oneline -5`));
-		assert.ok(installedContent.includes(`& '${rtkExecutablePath}' git log --oneline -5`));
-		assert.ok(installedContent.includes('retry the exact same RTK command once'));
-		assert.ok(installedContent.includes('Do not fall back to the original command after a host permission block'));
-		assert.ok(!installedContent.includes('{{RTK_'));
-
-		await manager.installPersonal();
-		assert.equal(await fsPromises.readFile(targetPath, 'utf8'), installedContent);
-
+		await fsPromises.mkdir(path.dirname(targetPath), { recursive: true });
+		await fsPromises.writeFile(targetPath, `${SKILL_MARKER}\nlegacy personal skill`);
 		await fsPromises.writeFile(path.join(personalSkillDirectory, 'my-other-skill.md'), 'keep');
 		assert.deepEqual(await manager.uninstallPersonal(), [{
 			path: targetPath,

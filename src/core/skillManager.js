@@ -107,10 +107,6 @@ class CopilotSkillManager {
 		return this.installAtTargets(this.getWorkspaceTargets());
 	}
 
-	async installPersonal() {
-		return this.installAtTargets([this.getPersonalTarget()]);
-	}
-
 	async installAtTargets(targets) {
 		if (!this.rtkExecutablePath) {
 			throw new Error('Cannot install Brevity skill without the managed RTK executable path.');

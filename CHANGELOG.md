@@ -7,5 +7,5 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [Unreleased]
 
 - Initial RTK OSS runtime integration
-- Automatic Copilot CLI command-routing skill setup and cleanup
+- Workspace-only Copilot CLI command-routing skill activated and removed on request
 - Pinned runtime integrity checks

@@ -9,15 +9,11 @@ const {
 const packageJson = require('../package.json');
 
 suite('Extension Test Suite', () => {
-	test('Brevity setup and skill commands are available', () => {
+	test('Brevity activation and removal commands are available', () => {
 		const commands = packageJson.contributes.commands.map((command) => command.command);
 		assert.ok(commands.includes('brevity.activate'));
-		assert.ok(commands.includes('brevity.installPersonalSkill'));
-		assert.ok(commands.includes('brevity.useWorkspaceSkill'));
-		assert.ok(commands.includes('brevity.disableSkill'));
-		assert.ok(!commands.includes('brevity.installPersonalHook'));
-		assert.ok(!commands.includes('brevity.useWorkspaceHooks'));
-		assert.ok(!commands.includes('brevity.disableHooks'));
+		assert.ok(commands.includes('brevity.remove'));
+		assert.equal(commands.length, 2);
 	});
 
 	test('RTK assets map supported platforms', () => {

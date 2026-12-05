@@ -143,7 +143,7 @@ async function cleanupLegacyHooks({
 		.map(workspacePath)
 		.filter(Boolean)
 		.map((root) => path.join(root, '.github', 'hooks'));
-	const directories = [...new Set([...workspaceDirectories, personalHookDirectory])];
+	const directories = [...new Set([...workspaceDirectories, personalHookDirectory].filter(Boolean))];
 	for (const directory of directories) {
 		await cleanHookDirectory(directory, output);
 	}
