@@ -22,10 +22,29 @@ function isBrevityEntry(entry) {
 			typeof entry[key] === 'string' && entry[key].includes(BREVITY_MARKER));
 }
 
-async function containsSymlink(directory) {
-	const parsed = path.parse(path.resolve(directory));
-	let current = parsed.root;
-	for (const segment of path.relative(parsed.root, path.resolve(directory)).split(path.sep).filter(Boolean)) {
+async function containsSymlink(directory, trustedRoot) {
+	const root = path.resolve(trustedRoot);
+	const target = path.resolve(directory);
+	const relativePath = path.relative(root, target);
+	if (relativePath === '..' || relativePath.startsWith(`..${path.sep}`) ||
+		path.isAbsolute(relativePath)) {
+		return true;
+	}
+
+	let current = root;
+	try {
+		const stat = await fsPromises.lstat(current);
+		if (stat.isSymbolicLink() || !stat.isDirectory()) {
+			return true;
+		}
+	} catch (error) {
+		if (error.code === 'ENOENT') {
+			return false;
+		}
+		throw error;
+	}
+
+	for (const segment of relativePath.split(path.sep).filter(Boolean)) {
 		current = path.join(current, segment);
 		try {
 			const stat = await fsPromises.lstat(current);
@@ -67,8 +86,8 @@ async function writeConfig(filePath, config) {
 	}
 }
 
-async function cleanHookDirectory(directory, output = () => {}) {
-	if (await containsSymlink(directory)) {
+async function cleanHookDirectory(directory, trustedRoot, output = () => {}) {
+	if (await containsSymlink(directory, trustedRoot)) {
 		output(`Skipped legacy settings directory containing a symlink: ${directory}`);
 		return;
 	}
@@ -142,10 +161,24 @@ async function cleanupLegacyHooks({
 	const workspaceDirectories = workspaceFolders
 		.map(workspacePath)
 		.filter(Boolean)
-		.map((root) => path.join(root, '.github', 'hooks'));
-	const directories = [...new Set([...workspaceDirectories, personalHookDirectory].filter(Boolean))];
-	for (const directory of directories) {
-		await cleanHookDirectory(directory, output);
+		.map((root) => ({
+			directory: path.join(root, '.github', 'hooks'),
+			trustedRoot: root,
+		}));
+	const directories = [
+		...workspaceDirectories,
+		...(personalHookDirectory ? [{
+			directory: personalHookDirectory,
+			trustedRoot: path.dirname(personalHookDirectory),
+		}] : []),
+	];
+	const visited = new Set();
+	for (const { directory, trustedRoot } of directories) {
+		if (visited.has(path.resolve(directory))) {
+			continue;
+		}
+		visited.add(path.resolve(directory));
+		await cleanHookDirectory(directory, trustedRoot, output);
 	}
 }
 

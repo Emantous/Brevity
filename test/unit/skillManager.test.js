@@ -16,11 +16,11 @@ const rtkExecutablePath = path.join(os.tmpdir(), 'brevity-managed', 'rtk');
 test('personal Copilot skill directory follows COPILOT_HOME or the default user directory', () => {
 	assert.equal(
 		resolvePersonalSkillDirectory({ COPILOT_HOME: '/custom/copilot' }, '/home/test'),
-		path.join('/custom/copilot', 'skills'),
+		path.join(path.resolve('/custom/copilot'), 'skills'),
 	);
 	assert.equal(
 		resolvePersonalSkillDirectory({}, '/home/test'),
-		path.join('/home/test', '.copilot', 'skills'),
+		path.join(path.resolve('/home/test'), '.copilot', 'skills'),
 	);
 });
 

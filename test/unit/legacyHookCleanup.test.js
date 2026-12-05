@@ -12,11 +12,11 @@ const {
 test('legacy Copilot hook directories follow COPILOT_HOME or the default user directory', () => {
 	assert.equal(
 		resolvePersonalHookDirectory({ COPILOT_HOME: '/custom/copilot' }, '/home/test'),
-		path.join('/custom/copilot', 'hooks'),
+		path.join(path.resolve('/custom/copilot'), 'hooks'),
 	);
 	assert.equal(
 		resolvePersonalHookDirectory({}, '/home/test'),
-		path.join('/home/test', '.copilot', 'hooks'),
+		path.join(path.resolve('/home/test'), '.copilot', 'hooks'),
 	);
 });
 
@@ -90,6 +90,36 @@ test('legacy cleanup skips symlinked directories and reports malformed settings'
 			.hooks.preToolUse[0].bash.includes(BREVITY_MARKER));
 		assert.ok(output.some((message) => message.includes('containing a symlink')));
 		assert.ok(output.some((message) => message.includes('malformed legacy settings')));
+	} finally {
+		await fsPromises.rm(root, { recursive: true, force: true });
+	}
+});
+
+test('legacy cleanup allows selected directories beneath a symlinked system path', async () => {
+	const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'brevity-legacy-cleanup-'));
+	const actualParent = path.join(root, 'actual');
+	const aliasedParent = path.join(root, 'alias');
+	const workspace = path.join(aliasedParent, 'workspace');
+	const workspaceHookDirectory = path.join(workspace, '.github', 'hooks');
+	const personalHookDirectory = path.join(workspace, '.copilot', 'hooks');
+	const hookPath = path.join(workspaceHookDirectory, 'brevity.json');
+
+	try {
+		await fsPromises.mkdir(actualParent);
+		await fsPromises.symlink(actualParent, aliasedParent, 'dir');
+		await fsPromises.mkdir(workspaceHookDirectory, { recursive: true });
+		await fsPromises.mkdir(personalHookDirectory, { recursive: true });
+		await fsPromises.writeFile(hookPath, JSON.stringify({
+			hooks: { preToolUse: [{ bash: BREVITY_MARKER }] },
+		}));
+
+		await cleanupLegacyHooks({
+			workspaceFolders: [workspace],
+			personalHookDirectory,
+		});
+
+		assert.equal(JSON.parse(await fsPromises.readFile(hookPath, 'utf8'))
+			.hooks.preToolUse, undefined);
 	} finally {
 		await fsPromises.rm(root, { recursive: true, force: true });
 	}
