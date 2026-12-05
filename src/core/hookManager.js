@@ -1,9 +1,26 @@
 const fsPromises = require('fs').promises;
+const os = require('os');
 const path = require('path');
 
 const HOOK_FILE_NAME = 'rtk-rewrite.json';
 const BREVITY_MARKER = 'BREVITY_RTK_HOOK_V1';
 const MALFORMED_HOOK_CODE = 'EBADJSON';
+const HOOK_EVENT_NAME = 'preToolUse';
+const LEGACY_HOOK_EVENT_NAME = 'PreToolUse';
+const PERSONAL_HOOK_FILE_NAME = 'brevity.json';
+
+function resolvePersonalHookDirectory(environment = process.env, homeDirectory = os.homedir()) {
+	const copilotHome = typeof environment.COPILOT_HOME === 'string' && environment.COPILOT_HOME.trim()
+		? environment.COPILOT_HOME
+		: path.join(homeDirectory, '.copilot');
+	return path.join(path.resolve(copilotHome), 'hooks');
+}
+
+function getPreToolUseEntries(config) {
+	const hooks = config?.hooks;
+	return [HOOK_EVENT_NAME, LEGACY_HOOK_EVENT_NAME]
+		.flatMap((eventName) => Array.isArray(hooks?.[eventName]) ? hooks[eventName] : []);
+}
 
 function shellQuote(value) {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -52,6 +69,7 @@ function buildHookEntry(executablePath, nodeExecutablePath, hookScriptPath) {
 
 	return {
 		type: 'command',
+		matcher: 'bash|powershell',
 		bash: `# ${BREVITY_MARKER}; if [ -x ${executable} ] && [ -x ${node} ]; then ELECTRON_RUN_AS_NODE=1 exec ${node} ${script} ${executable}; fi`,
 		powershell: `# ${BREVITY_MARKER}; if (Test-Path -LiteralPath ${powershellExecutable}) { $env:ELECTRON_RUN_AS_NODE='1'; & ${powershellNode} ${powershellScript} ${powershellExecutable} }`,
 		cwd: '.',
@@ -84,12 +102,14 @@ class CopilotHookManager {
 		executablePath,
 		nodeExecutablePath = process.execPath,
 		hookScriptPath,
+		personalHookDirectory = resolvePersonalHookDirectory(),
 		output = () => {},
 	}) {
 		this.workspaceFolders = workspaceFolders || [];
 		this.executablePath = executablePath;
 		this.nodeExecutablePath = nodeExecutablePath;
 		this.hookScriptPath = hookScriptPath;
+		this.personalHookDirectory = personalHookDirectory;
 		this.output = output;
 	}
 
@@ -98,6 +118,10 @@ class CopilotHookManager {
 			.map((folder) => folder.uri ? folder.uri.fsPath : folder)
 			.filter(Boolean)
 			.map((workspacePath) => path.join(workspacePath, '.github', 'hooks', HOOK_FILE_NAME));
+	}
+
+	getPersonalHookPath() {
+		return path.join(this.personalHookDirectory, PERSONAL_HOOK_FILE_NAME);
 	}
 
 	async findRtkHookPaths(directory) {
@@ -118,8 +142,7 @@ class CopilotHookManager {
 			}
 			const hookPath = path.join(directory, file.name);
 			const config = await this.readHookFile(hookPath);
-			if (Array.isArray(config?.hooks?.PreToolUse) &&
-				config.hooks.PreToolUse.some(isRtkEntry)) {
+			if (getPreToolUseEntries(config).some(isRtkEntry)) {
 				hookPaths.push(hookPath);
 			}
 		}
@@ -146,22 +169,8 @@ class CopilotHookManager {
 		}
 	}
 
-	async backupHookFile(hookPath) {
-		await assertNoSymlinkPath(hookPath);
-		const backupPath = `${hookPath}.bak`;
-		try {
-			await fsPromises.copyFile(hookPath, backupPath);
-		} catch (error) {
-			if (error.code !== 'ENOENT') {
-				throw new Error(`Cannot back up Copilot hook ${hookPath}: ${error.message}`);
-			}
-		}
-		return backupPath;
-	}
-
 	async writeHookFile(hookPath, config) {
 		await fsPromises.mkdir(path.dirname(hookPath), { recursive: true });
-		await this.backupHookFile(hookPath);
 
 		const temporaryPath = `${hookPath}.${process.pid}.${Date.now()}.tmp`;
 		try {
@@ -180,20 +189,27 @@ class CopilotHookManager {
 	}
 
 	async removeBrevityEntries(hookPath, config) {
-		if (!Array.isArray(config?.hooks?.PreToolUse)) {
-			return false;
+		let removed = false;
+		for (const eventName of [HOOK_EVENT_NAME, LEGACY_HOOK_EVENT_NAME]) {
+			const entries = config?.hooks?.[eventName];
+			if (!Array.isArray(entries)) {
+				continue;
+			}
+			const remaining = entries.filter((entry) => !isBrevityEntry(entry));
+			if (remaining.length === entries.length) {
+				continue;
+			}
+			removed = true;
+			if (remaining.length === 0) {
+				delete config.hooks[eventName];
+			} else {
+				config.hooks[eventName] = remaining;
+			}
 		}
-		const entries = config.hooks.PreToolUse;
-		const remaining = entries.filter((entry) => !isBrevityEntry(entry));
-		if (remaining.length === entries.length) {
+		if (!removed) {
 			return false;
 		}
 
-		config.hooks.PreToolUse = remaining;
-		if (remaining.length === 0) {
-			await this.backupHookFile(hookPath);
-			delete config.hooks.PreToolUse;
-		}
 		if (Object.keys(config.hooks).length === 0) {
 			await fsPromises.unlink(hookPath);
 			this.output(`Removed Brevity Copilot hook: ${hookPath}`);
@@ -205,8 +221,16 @@ class CopilotHookManager {
 	}
 
 	async install() {
+		return this.installAtPaths(this.getHookPaths());
+	}
+
+	async installPersonal() {
+		return this.installAtPaths([this.getPersonalHookPath()]);
+	}
+
+	async installAtPaths(hookPaths) {
 		const results = [];
-		for (const hookPath of this.getHookPaths()) {
+		for (const hookPath of hookPaths) {
 			let existing;
 			try {
 				existing = await this.readHookFile(hookPath);
@@ -221,11 +245,28 @@ class CopilotHookManager {
 				}
 			}
 
-			const existingRtkHooks = await this.findRtkHookPaths(path.dirname(hookPath));
-			const hasRtkHookElsewhere = existingRtkHooks.some((existingPath) =>
-				path.resolve(existingPath) !== path.resolve(hookPath));
-			if (hasRtkHookElsewhere) {
-				await this.removeBrevityEntries(hookPath, existing);
+			const existingRtkHooks = await Promise.all(
+				(await this.findRtkHookPaths(path.dirname(hookPath))).map(async (existingPath) => ({
+					hookPath: existingPath,
+					config: await this.readHookFile(existingPath),
+				})),
+			);
+			const preferredHook = existingRtkHooks.find(({ hookPath: existingPath, config }) =>
+				path.resolve(existingPath) === path.resolve(hookPath) &&
+				getPreToolUseEntries(config).some((entry) => isRtkEntry(entry) && !isBrevityEntry(entry))) ||
+				existingRtkHooks.find(({ config }) =>
+					getPreToolUseEntries(config).some((entry) => isRtkEntry(entry) && !isBrevityEntry(entry))) ||
+				existingRtkHooks.find(({ hookPath: existingPath }) =>
+					path.resolve(existingPath) === path.resolve(hookPath)) ||
+				existingRtkHooks[0];
+
+			for (const { hookPath: existingPath, config } of existingRtkHooks) {
+				if (existingPath !== preferredHook?.hookPath) {
+					await this.removeBrevityEntries(existingPath, config);
+				}
+			}
+
+			if (preferredHook && path.resolve(preferredHook.hookPath) !== path.resolve(hookPath)) {
 				results.push({ hookPath, installed: false, existing: true });
 				continue;
 			}
@@ -234,23 +275,36 @@ class CopilotHookManager {
 			if (!config.hooks || typeof config.hooks !== 'object') {
 				config.hooks = {};
 			}
-			if (!Array.isArray(config.hooks.PreToolUse)) {
-				config.hooks.PreToolUse = [];
+			if (!Array.isArray(config.hooks[HOOK_EVENT_NAME])) {
+				config.hooks[HOOK_EVENT_NAME] = [];
 			}
 
-			const entries = config.hooks.PreToolUse;
-			const rtkEntries = entries.filter(isRtkEntry);
-			if (rtkEntries.length > 0) {
-				const keeper = rtkEntries.find((entry) => !isBrevityEntry(entry)) || rtkEntries[0];
-				config.hooks.PreToolUse = entries.filter((entry) => !isRtkEntry(entry) || entry === keeper);
-				if (config.hooks.PreToolUse.length !== entries.length) {
+			const entries = config.hooks[HOOK_EVENT_NAME];
+			const legacyEntries = config.hooks[LEGACY_HOOK_EVENT_NAME];
+			const allRtkEntries = getPreToolUseEntries(config).filter(isRtkEntry);
+			if (allRtkEntries.length > 0) {
+				if (allRtkEntries.some((entry) => !isBrevityEntry(entry))) {
+					await this.removeBrevityEntries(hookPath, config);
+				} else {
+					config.hooks[HOOK_EVENT_NAME] = [
+						buildHookEntry(this.executablePath, this.nodeExecutablePath, this.hookScriptPath),
+						...entries.filter((entry) => !isRtkEntry(entry)),
+					];
+					if (Array.isArray(legacyEntries)) {
+						const remainingLegacyEntries = legacyEntries.filter((entry) => !isRtkEntry(entry));
+						if (remainingLegacyEntries.length === 0) {
+							delete config.hooks[LEGACY_HOOK_EVENT_NAME];
+						} else {
+							config.hooks[LEGACY_HOOK_EVENT_NAME] = remainingLegacyEntries;
+						}
+					}
 					await this.writeHookFile(hookPath, config);
 				}
 				results.push({ hookPath, installed: true, existing: true });
 				continue;
 			}
 
-			config.hooks.PreToolUse = [
+			config.hooks[HOOK_EVENT_NAME] = [
 				buildHookEntry(this.executablePath, this.nodeExecutablePath, this.hookScriptPath),
 				...entries,
 			];
@@ -262,8 +316,16 @@ class CopilotHookManager {
 	}
 
 	async uninstall() {
+		return this.uninstallAtPaths(this.getHookPaths());
+	}
+
+	async uninstallPersonal() {
+		return this.uninstallAtPaths([this.getPersonalHookPath()]);
+	}
+
+	async uninstallAtPaths(hookPaths) {
 		const results = [];
-		for (const hookPath of this.getHookPaths()) {
+		for (const hookPath of hookPaths) {
 			const existing = await this.readHookFile(hookPath);
 			const removed = existing ? await this.removeBrevityEntries(hookPath, existing) : false;
 			results.push({ hookPath, removed });
@@ -274,12 +336,14 @@ class CopilotHookManager {
 
 module.exports = {
 	HOOK_FILE_NAME,
+	PERSONAL_HOOK_FILE_NAME,
 	BREVITY_MARKER,
 	CopilotHookManager,
 	buildHookEntry,
 	isBrevityEntry,
 	isRtkEntry,
 	assertNoSymlinkPath,
+	resolvePersonalHookDirectory,
 	shellQuote,
 	powershellQuote,
 };

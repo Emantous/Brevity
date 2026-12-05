@@ -30,6 +30,7 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 	const forbidden = [];
 	let hasPackageJson = false;
 	let hasExtensionEntry = false;
+	let hasCommandSkill = false;
 
 	zipFile.readEntry();
 	zipFile.on('entry', (entry) => {
@@ -39,14 +40,17 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 		if (entry.fileName === 'extension/extension.js') {
 			hasExtensionEntry = true;
 		}
+		if (entry.fileName === 'extension/skills/brevity-command-routing/SKILL.md') {
+			hasCommandSkill = true;
+		}
 		if (isForbidden(entry.fileName)) {
 			forbidden.push(entry.fileName);
 		}
 		zipFile.readEntry();
 	});
 	zipFile.on('end', () => {
-		if (!hasPackageJson || !hasExtensionEntry) {
-			console.error('VSIX is missing required extension/package.json or extension/extension.js');
+		if (!hasPackageJson || !hasExtensionEntry || !hasCommandSkill) {
+			console.error('VSIX is missing required extension/package.json, extension/extension.js, or the Brevity command skill');
 			process.exit(1);
 		}
 		if (forbidden.length > 0) {

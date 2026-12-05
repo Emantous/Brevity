@@ -2,6 +2,12 @@
 
 const { spawnSync } = require('child_process');
 
+function debugLog(message, environment = process.env, stderr = process.stderr) {
+	if (environment.BREVITY_DEBUG_HOOK === '1') {
+		stderr.write(`[Brevity] ${message}\n`);
+	}
+}
+
 function readPayload() {
 	return new Promise((resolve, reject) => {
 		let input = '';
@@ -53,9 +59,40 @@ function getCommand(payload) {
 	return null;
 }
 
-function shouldRunRtkHook(payload) {
+function shellQuote(value) {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function powershellQuote(value) {
+	return `'${value.replace(/'/g, "''")}'`;
+}
+
+function isManagedRtkCommand(command, executablePath, platform = process.platform) {
+	if (!executablePath) {
+		return false;
+	}
+
+	const bashPath = platform === 'win32'
+		? executablePath.replace(/\\/g, '/')
+		: executablePath;
+	const prefixes = [
+		shellQuote(bashPath),
+		`"${bashPath}"`,
+		bashPath,
+		`& ${powershellQuote(executablePath)}`,
+	];
+	const candidate = command.trimStart();
+	return prefixes.some((prefix) => candidate === prefix || candidate.startsWith(`${prefix} `));
+}
+
+function shouldRunRtkHook(payload, executablePath) {
 	const command = getCommand(payload);
-	return Boolean(command && !/^rtk(?:\.exe)?(?:\s|$)/i.test(command.trim()));
+	if (!command) {
+		return false;
+	}
+	const trimmedCommand = command.trim();
+	return !/^rtk(?:\.exe)?(?:\s|$)/i.test(trimmedCommand) &&
+		!isManagedRtkCommand(trimmedCommand, executablePath);
 }
 
 function sanitizedEnvironment(source = process.env) {
@@ -77,6 +114,30 @@ function sanitizedEnvironment(source = process.env) {
 	return environment;
 }
 
+function normalizeRtkPayload(payload, platform = process.platform) {
+	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+		return payload;
+	}
+
+	let normalizedPayload = payload;
+	if (typeof payload.toolName === 'string' && payload.toolName.toLowerCase() === 'shell') {
+		normalizedPayload = {
+			...payload,
+			toolName: platform === 'win32' ? 'powershell' : 'bash',
+		};
+	}
+
+	if (!normalizedPayload.toolArgs || typeof normalizedPayload.toolArgs !== 'object' ||
+		Array.isArray(normalizedPayload.toolArgs)) {
+		return normalizedPayload;
+	}
+
+	return {
+		...normalizedPayload,
+		toolArgs: JSON.stringify(normalizedPayload.toolArgs),
+	};
+}
+
 function isRewriteResponse(response) {
 	if (!response || typeof response !== 'object') {
 		return false;
@@ -93,8 +154,11 @@ function isRewriteResponse(response) {
 }
 
 function runRtkHook(rtkExecutable, input, spawn = spawnSync) {
+	const payload = JSON.parse(input);
+	const normalizedPayload = normalizeRtkPayload(payload);
+	const rtkInput = normalizedPayload === payload ? input : JSON.stringify(normalizedPayload);
 	const result = spawn(rtkExecutable, ['hook', 'copilot'], {
-		input,
+		input: rtkInput,
 		encoding: 'utf8',
 		timeout: 5_000,
 		maxBuffer: 1_048_576,
@@ -102,13 +166,20 @@ function runRtkHook(rtkExecutable, input, spawn = spawnSync) {
 	});
 
 	if (result.error || result.status !== 0 || typeof result.stdout !== 'string' || !result.stdout.trim()) {
+		const failure = result.error && result.error.code
+			? `error ${result.error.code}`
+			: `exit ${result.status}`;
+		debugLog(`RTK hook did not return output (${failure})`);
 		return '';
 	}
 
 	try {
 		const response = JSON.parse(result.stdout);
-		return isRewriteResponse(response) ? result.stdout : '';
+		const rewritten = isRewriteResponse(response);
+		debugLog(`RTK proposed rewrite=${rewritten}`);
+		return rewritten ? result.stdout : '';
 	} catch {
+		debugLog('RTK hook returned invalid JSON');
 		return '';
 	}
 }
@@ -116,6 +187,7 @@ function runRtkHook(rtkExecutable, input, spawn = spawnSync) {
 async function main() {
 	const rtkExecutable = process.argv[2];
 	if (!rtkExecutable) {
+		debugLog('RTK executable argument is missing');
 		process.exit(0);
 	}
 
@@ -128,10 +200,17 @@ async function main() {
 	try {
 		payload = JSON.parse(input);
 	} catch {
+		debugLog('Received invalid hook input JSON');
 		process.exit(0);
 	}
 
-	if (!shouldRunRtkHook(payload)) {
+	const toolName = payload.toolName || payload.tool_name || 'unknown';
+	const safeToolName = typeof toolName === 'string'
+		? JSON.stringify(toolName).slice(0, 80)
+		: 'unknown';
+	debugLog(`Received tool=${safeToolName} commandFound=${Boolean(getCommand(payload))}`);
+
+	if (!shouldRunRtkHook(payload, rtkExecutable)) {
 		process.exit(0);
 	}
 
@@ -139,13 +218,19 @@ async function main() {
 }
 
 if (require.main === module) {
-	main().catch(() => process.exit(0));
+	main().catch((error) => {
+		debugLog(`Hook failed open (${error.code || error.name || 'error'})`);
+		process.exit(0);
+	});
 }
 
 module.exports = {
 	getCommand,
 	shouldRunRtkHook,
+	isManagedRtkCommand,
 	isRewriteResponse,
 	runRtkHook,
+	debugLog,
 	sanitizedEnvironment,
+	normalizeRtkPayload,
 };

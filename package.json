@@ -21,6 +21,18 @@
       {
         "command": "brevity.activate",
         "title": "Activate Brevity"
+      },
+      {
+        "command": "brevity.installPersonalHook",
+        "title": "Install Brevity Personal Copilot CLI Hook"
+      },
+      {
+        "command": "brevity.useWorkspaceHooks",
+        "title": "Use Brevity Workspace Hooks Instead"
+      },
+      {
+        "command": "brevity.disableHooks",
+        "title": "Disable Brevity Hooks and Command Skill"
       }
     ]
   },
