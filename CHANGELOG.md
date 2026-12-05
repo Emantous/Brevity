@@ -4,8 +4,8 @@ All notable changes to the "Brevity" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-05
 
-- Initial RTK OSS runtime integration
-- Workspace-only Copilot CLI command-routing skill activated and removed on request
-- Pinned runtime integrity checks
+- First release of Brevity's workspace-aware command routing for GitHub Copilot CLI
+- Workspace-only skill activation and removal
+- Managed command tool with pinned integrity checks
