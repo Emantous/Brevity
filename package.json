@@ -1,7 +1,7 @@
 {
   "name": "brevity",
   "displayName": "Brevity",
-  "description": "Automatically reduces terminal output for GitHub Copilot.",
+  "description": "Adds an RTK command-routing skill for GitHub Copilot CLI.",
   "version": "0.0.1",
   "publisher": "EmantTools",
   "repository": {
@@ -23,16 +23,16 @@
         "title": "Activate Brevity"
       },
       {
-        "command": "brevity.installPersonalHook",
-        "title": "Install Brevity Personal Copilot CLI Hook"
+        "command": "brevity.installPersonalSkill",
+        "title": "Install Brevity Personal Command Skill"
       },
       {
-        "command": "brevity.useWorkspaceHooks",
-        "title": "Use Brevity Workspace Hooks Instead"
+        "command": "brevity.useWorkspaceSkill",
+        "title": "Use Brevity Workspace Command Skill"
       },
       {
-        "command": "brevity.disableHooks",
-        "title": "Disable Brevity Hooks and Command Skill"
+        "command": "brevity.disableSkill",
+        "title": "Disable Brevity Command Skill"
       }
     ]
   },
@@ -41,11 +41,10 @@
     "pretest": "npm run lint",
     "test": "vscode-test",
     "test:unit": "node --test test/unit/*.test.js",
-    "test:smoke": "bash test/rtk-copilot-hook-smoke.sh",
     "pilot": "node scripts/rtk-pilot.js",
     "benchmark:rtk": "node scripts/rtk-pilot.js",
     "benchmark:final": "node scripts/rtk-pilot.js --real",
-    "test:all": "npm run lint && npm run test:unit && npm test && npm run test:smoke",
+    "test:all": "npm run lint && npm run test:unit && npm test",
     "package": "vsce package",
     "package:check": "node scripts/check-vsix-contents.js"
   },

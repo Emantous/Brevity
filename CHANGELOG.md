@@ -7,6 +7,5 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [Unreleased]
 
 - Initial RTK OSS runtime integration
-- Automatic VS Code Copilot hook setup and cleanup
-- RTK chooses which terminal commands it can rewrite
-- Pinned runtime integrity checks and fail-open hook behavior
+- Automatic Copilot CLI command-routing skill setup and cleanup
+- Pinned runtime integrity checks

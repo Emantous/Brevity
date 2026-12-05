@@ -7,7 +7,7 @@ description: This skill should be used whenever a task requires running a comman
 
 # Running commands with Brevity
 
-Use a terminal tool whenever a task requires current command output. Invoke RTK directly instead of relying on the Brevity hook to rewrite the command.
+Use a terminal tool whenever a task requires current command output. Invoke RTK directly.
 
 Use the managed RTK executable prefix for the active shell:
 

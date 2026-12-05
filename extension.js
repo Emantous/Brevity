@@ -1,14 +1,17 @@
 const vscode = require('vscode');
 const path = require('path');
 const { RtkRuntimeManager } = require('./src/tools/rtk/runtime');
-const { CopilotHookManager } = require('./src/core/hookManager');
 const { CopilotSkillManager } = require('./src/core/skillManager');
+const {
+	cleanupLegacyHooks,
+	resolvePersonalHookDirectory,
+} = require('./src/core/legacyHookCleanup');
 
-let activeHookManager;
 let activeSkillManager;
 let pendingSetup = Promise.resolve();
-const HOOK_SCOPE_KEY = 'hookScope';
-const HOOK_SCOPE = {
+const SKILL_SCOPE_KEY = 'skillScope';
+const PREVIOUS_SCOPE_KEY = 'hookScope';
+const SKILL_SCOPE = {
 	WORKSPACE: 'workspace',
 	PERSONAL: 'personal',
 	DISABLED: 'disabled',
@@ -18,13 +21,6 @@ function activate(context) {
 	const output = (message) => console.log(`[Brevity] ${message}`);
 	const runtimeManager = new RtkRuntimeManager({
 		storageDir: context.globalStorageUri.fsPath,
-		output,
-	});
-	const hookManager = new CopilotHookManager({
-		workspaceFolders: vscode.workspace.workspaceFolders,
-		executablePath: runtimeManager.executablePath,
-		nodeExecutablePath: process.execPath,
-		hookScriptPath: context.asAbsolutePath(path.join('src', 'core', 'hook.js')),
 		output,
 	});
 	const skillManager = new CopilotSkillManager({
@@ -39,7 +35,6 @@ function activate(context) {
 	});
 	activeSkillManager = skillManager;
 	let runtimePromise;
-	activeHookManager = hookManager;
 
 	async function ensureRuntime() {
 		if (!runtimePromise) {
@@ -52,113 +47,129 @@ function activate(context) {
 		return result.ok;
 	}
 
-	async function installForOpenWorkspaces() {
-		if (!(vscode.workspace.workspaceFolders || []).length) {
-			return { ok: false, reason: 'workspace' };
-		}
-		if (!await ensureRuntime()) {
-			return { ok: false, reason: 'runtime' };
-		}
+	async function removeLegacyHooks(workspaceFolders = vscode.workspace.workspaceFolders || []) {
+		await cleanupLegacyHooks({
+			workspaceFolders,
+			personalHookDirectory: resolvePersonalHookDirectory(),
+			output,
+		});
+	}
+
+	async function installWorkspaceSkill() {
 		const folders = vscode.workspace.workspaceFolders || [];
 		if (folders.length === 0) {
 			return { ok: false, reason: 'workspace' };
 		}
-		hookManager.workspaceFolders = folders;
-		skillManager.workspaceFolders = folders;
-		const results = await hookManager.install();
-		const skillResults = await skillManager.installWorkspace();
-		return {
-			ok: true,
-			existing: results.every((result) => result.existing),
-			skillConflict: skillResults.some((result) => result.conflict),
-		};
-	}
-
-	async function installPersonalHook() {
 		if (!await ensureRuntime()) {
 			return { ok: false, reason: 'runtime' };
 		}
-		hookManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
+
+		await removeLegacyHooks(folders);
+		skillManager.workspaceFolders = folders;
+		const results = await skillManager.installWorkspace();
+		return {
+			ok: true,
+			skillConflict: results.some((result) => result.conflict),
+		};
+	}
+
+	async function installPersonalSkill() {
+		if (!await ensureRuntime()) {
+			return { ok: false, reason: 'runtime' };
+		}
+
+		await removeLegacyHooks();
 		skillManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
-		const results = await hookManager.installPersonal();
-		const skillResults = await skillManager.installPersonal();
-		await hookManager.uninstall();
+		const results = await skillManager.installPersonal();
 		await skillManager.uninstallWorkspace();
-		await context.globalState.update(HOOK_SCOPE_KEY, HOOK_SCOPE.PERSONAL);
+		await context.globalState.update(SKILL_SCOPE_KEY, SKILL_SCOPE.PERSONAL);
+		await context.globalState.update(PREVIOUS_SCOPE_KEY, undefined);
 		return {
 			ok: true,
 			personal: true,
-			existing: results.every((result) => result.existing),
-			skillConflict: skillResults.some((result) => result.conflict),
+			skillConflict: results.some((result) => result.conflict),
 		};
 	}
 
-	async function useWorkspaceHooks() {
-		await hookManager.uninstallPersonal();
+	async function useWorkspaceSkill() {
 		await skillManager.uninstallPersonal();
-		await context.globalState.update(HOOK_SCOPE_KEY, HOOK_SCOPE.WORKSPACE);
-		const folders = vscode.workspace.workspaceFolders || [];
-		if (folders.length === 0) {
+		await context.globalState.update(SKILL_SCOPE_KEY, SKILL_SCOPE.WORKSPACE);
+		await context.globalState.update(PREVIOUS_SCOPE_KEY, undefined);
+		if ((vscode.workspace.workspaceFolders || []).length === 0) {
 			return { ok: true, noWorkspace: true };
 		}
-		return installForOpenWorkspaces();
+		return installWorkspaceSkill();
 	}
 
-	async function disableBrevityHooks() {
-		hookManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
+	async function disableBrevitySkill() {
 		skillManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
-		await hookManager.uninstall();
-		await hookManager.uninstallPersonal();
+		await removeLegacyHooks();
 		await skillManager.uninstallWorkspace();
 		await skillManager.uninstallPersonal();
-		await context.globalState.update(HOOK_SCOPE_KEY, HOOK_SCOPE.DISABLED);
+		await context.globalState.update(SKILL_SCOPE_KEY, SKILL_SCOPE.DISABLED);
+		await context.globalState.update(PREVIOUS_SCOPE_KEY, undefined);
 		return { ok: true };
 	}
 
-	async function chooseHookScope() {
+	async function getSkillScope() {
+		let scope = context.globalState.get(SKILL_SCOPE_KEY);
+		if (scope !== undefined) {
+			if (context.globalState.get(PREVIOUS_SCOPE_KEY) !== undefined) {
+				await context.globalState.update(PREVIOUS_SCOPE_KEY, undefined);
+			}
+			return scope;
+		}
+
+		scope = context.globalState.get(PREVIOUS_SCOPE_KEY);
+		if (Object.values(SKILL_SCOPE).includes(scope)) {
+			await context.globalState.update(SKILL_SCOPE_KEY, scope);
+			await context.globalState.update(PREVIOUS_SCOPE_KEY, undefined);
+			return scope;
+		}
+		return undefined;
+	}
+
+	async function chooseSkillScope() {
 		const choice = await vscode.window.showInformationMessage(
-			'Choose where Brevity should install its Copilot CLI hook and command skill. Workspace mode writes to the repository; personal mode applies across your Copilot CLI repositories.',
+			'Choose where Brevity should install its command-routing skill. Workspace mode writes to the repository; personal mode applies across your Copilot CLI repositories.',
 			{ modal: true },
 			'This Workspace',
 			'All Copilot CLI Repositories',
 			'Not Now',
 		);
 		if (choice === 'All Copilot CLI Repositories') {
-			return installPersonalHook();
+			return installPersonalSkill();
 		}
 		if (choice === 'This Workspace') {
-			return useWorkspaceHooks();
+			return useWorkspaceSkill();
 		}
 
-		hookManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
+		await removeLegacyHooks();
 		skillManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
-		await hookManager.uninstall();
-		await hookManager.uninstallPersonal();
 		await skillManager.uninstallWorkspace();
 		await skillManager.uninstallPersonal();
-		await context.globalState.update(HOOK_SCOPE_KEY, HOOK_SCOPE.DISABLED);
+		await context.globalState.update(SKILL_SCOPE_KEY, SKILL_SCOPE.DISABLED);
+		await context.globalState.update(PREVIOUS_SCOPE_KEY, undefined);
 		return { ok: true, skipped: true };
 	}
 
-	async function applyConfiguredHookScope() {
-		const scope = context.globalState.get(HOOK_SCOPE_KEY);
-		if (scope === HOOK_SCOPE.PERSONAL) {
-			return installPersonalHook();
+	async function applyConfiguredSkillScope() {
+		const scope = await getSkillScope();
+		if (scope === SKILL_SCOPE.PERSONAL) {
+			return installPersonalSkill();
 		}
-		if (scope === HOOK_SCOPE.WORKSPACE) {
-			return installForOpenWorkspaces();
+		if (scope === SKILL_SCOPE.WORKSPACE) {
+			return installWorkspaceSkill();
 		}
-		if (scope === HOOK_SCOPE.DISABLED) {
+		if (scope === SKILL_SCOPE.DISABLED) {
 			return { ok: true, skipped: true };
 		}
-		return { ok: true, skipped: true };
+		return chooseSkillScope();
 	}
 
-	async function initializeHookScope() {
-		if (context.globalState.get(HOOK_SCOPE_KEY) === undefined) {
-			return chooseHookScope();
-		}
-		return applyConfiguredHookScope();
+	async function initializeSkillScope() {
+		await removeLegacyHooks();
+		return applyConfiguredSkillScope();
 	}
 
 	function queue(task) {
@@ -172,26 +183,23 @@ function activate(context) {
 	}
 
 	const activateCommand = vscode.commands.registerCommand('brevity.activate', async () => {
-		const result = await queue(async () => {
-			const scope = context.globalState.get(HOOK_SCOPE_KEY);
-			return scope === undefined || scope === HOOK_SCOPE.DISABLED
-				? chooseHookScope()
-				: applyConfiguredHookScope();
-		});
+		const result = await queue(applyConfiguredSkillScope);
 		if (result && result.ok) {
 			if (result.skillConflict) {
 				vscode.window.showWarningMessage(
-					'Brevity hook is active, but an existing skill at its command-routing path was left untouched.',
+					"An existing command skill at Brevity's installation path was left untouched.",
+				);
+			} else if (result.skipped) {
+				vscode.window.showInformationMessage('Brevity command skill setup is disabled.');
+			} else if (result.noWorkspace) {
+				vscode.window.showInformationMessage(
+					'Brevity will install its command skill when you open a workspace.',
 				);
 			} else {
 				vscode.window.showInformationMessage(
 					result.personal
-						? 'Brevity personal hook and command skill are active for Copilot CLI.'
-						: result.skipped
-							? 'Brevity setup was skipped.'
-						: result.existing
-							? 'An RTK hook is already present; no duplicate was added. The command skill was installed.'
-							: 'Brevity hook and command skill are active in the open workspace.',
+						? 'Brevity personal command skill is installed. Restart Copilot CLI to load it.'
+						: 'Brevity command skill is installed in the workspace. Restart Copilot CLI to load it.',
 				);
 			}
 		} else if (result && result.reason === 'workspace') {
@@ -201,53 +209,43 @@ function activate(context) {
 		}
 	});
 
-	const installPersonalHookCommand = vscode.commands.registerCommand(
-		'brevity.installPersonalHook',
+	const installPersonalSkillCommand = vscode.commands.registerCommand(
+		'brevity.installPersonalSkill',
 		async () => {
 			const confirmed = await vscode.window.showWarningMessage(
-				'Install Brevity for all your Copilot CLI repositories? This adds a hook and command skill to your personal Copilot configuration. Restart Copilot CLI after installation. Organization policy may block personal hooks.',
+				'Install the Brevity command-routing skill for all your Copilot CLI repositories? Restart Copilot CLI after installation.',
 				{ modal: true },
-				'Install Personal Hook',
+				'Install Personal Skill',
 			);
-			if (confirmed !== 'Install Personal Hook') {
+			if (confirmed !== 'Install Personal Skill') {
 				return;
 			}
 
-			const result = await queue(installPersonalHook);
+			const result = await queue(installPersonalSkill);
 			if (result && result.ok) {
-				if (result.skillConflict) {
-					vscode.window.showWarningMessage(
-						'Brevity hook is active, but an existing skill at its command-routing path was left untouched.',
-					);
-				} else {
-					vscode.window.showInformationMessage(
-						result.existing
-							? 'An RTK hook is already present in your personal Copilot configuration; no duplicate was added. The command skill was installed.'
-							: 'Brevity personal hook and command skill installed. Restart Copilot CLI to load them.',
-					);
-				}
+				vscode.window.showInformationMessage(
+					result.skillConflict
+						? "An existing command skill at Brevity's personal installation path was left untouched."
+						: 'Brevity personal command skill installed. Restart Copilot CLI to load it.',
+				);
 			} else {
 				vscode.window.showErrorMessage('RTK could not be prepared. Check the extension host log.');
 			}
 		},
 	);
 
-	const useWorkspaceHooksCommand = vscode.commands.registerCommand(
-		'brevity.useWorkspaceHooks',
+	const useWorkspaceSkillCommand = vscode.commands.registerCommand(
+		'brevity.useWorkspaceSkill',
 		async () => {
-			const result = await queue(useWorkspaceHooks);
+			const result = await queue(useWorkspaceSkill);
 			if (result && result.ok) {
-				if (result.skillConflict) {
-					vscode.window.showWarningMessage(
-						'Brevity hook is active, but an existing skill at its command-routing path was left untouched.',
-					);
-				} else {
-					vscode.window.showInformationMessage(
-						result.noWorkspace
-							? 'Personal hook and command skill removed. Brevity will install workspace versions when you open a workspace.'
-							: 'Personal hook and command skill removed. Brevity now uses workspace versions.',
-					);
-				}
+				vscode.window.showInformationMessage(
+					result.noWorkspace
+						? 'Personal command skill removed. Brevity will install workspace skills when you open a workspace.'
+						: result.skillConflict
+							? 'Personal command skill removed; an existing workspace skill was left untouched.'
+							: 'Brevity now installs its command skill in the workspace. Restart Copilot CLI to load it.',
+				);
 			} else if (result && result.reason === 'workspace') {
 				vscode.window.showWarningMessage('Open a workspace before activating Brevity.');
 			} else {
@@ -256,55 +254,42 @@ function activate(context) {
 		},
 	);
 
-	const disableHooksCommand = vscode.commands.registerCommand(
-		'brevity.disableHooks',
-		async () => {
-			const result = await queue(disableBrevityHooks);
-			if (result && result.ok) {
-				vscode.window.showInformationMessage(
-					'Brevity hooks and command skill removed. Run Activate Brevity to choose a scope again.',
-				);
-			} else {
-				vscode.window.showErrorMessage('Could not remove Brevity hooks. Check the extension host log.');
-			}
-		},
-	);
+	const disableSkillCommand = vscode.commands.registerCommand('brevity.disableSkill', async () => {
+		const result = await queue(disableBrevitySkill);
+		if (result && result.ok) {
+			vscode.window.showInformationMessage(
+				'Brevity command skill removed. Run Activate Brevity to install it again.',
+			);
+		} else {
+			vscode.window.showErrorMessage('Could not remove the Brevity command skill.');
+		}
+	});
 
 	context.subscriptions.push(
 		activateCommand,
-		installPersonalHookCommand,
-		useWorkspaceHooksCommand,
-		disableHooksCommand,
+		installPersonalSkillCommand,
+		useWorkspaceSkillCommand,
+		disableSkillCommand,
 		vscode.workspace.onDidChangeWorkspaceFolders((event) => {
 			queue(async () => {
 				if (event.removed.length > 0) {
-					hookManager.workspaceFolders = event.removed;
+					await removeLegacyHooks(event.removed);
 					skillManager.workspaceFolders = event.removed;
-					await hookManager.uninstall();
 					await skillManager.uninstallWorkspace();
 				}
-				hookManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
-				skillManager.workspaceFolders = vscode.workspace.workspaceFolders || [];
-				const scope = context.globalState.get(HOOK_SCOPE_KEY);
-				if (scope === HOOK_SCOPE.PERSONAL || scope === HOOK_SCOPE.DISABLED) {
-					await hookManager.uninstall();
-				} else if (scope === HOOK_SCOPE.WORKSPACE && event.added.length > 0) {
-					await installForOpenWorkspaces();
+				const scope = await getSkillScope();
+				if (scope === SKILL_SCOPE.WORKSPACE && event.added.length > 0) {
+					await installWorkspaceSkill();
 				}
 			});
 		}),
 	);
 
-	queue(initializeHookScope);
+	queue(initializeSkillScope);
 }
 
 async function deactivate() {
 	await pendingSetup;
-	if (activeHookManager) {
-		const hookManager = activeHookManager;
-		activeHookManager = null;
-		await hookManager.uninstall();
-	}
 	if (activeSkillManager) {
 		const skillManager = activeSkillManager;
 		activeSkillManager = null;

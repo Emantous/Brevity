@@ -42,7 +42,6 @@ jobs:
 
       - run: npm ci
       - run: xvfb-run -a npm test
-      - run: npm run test:smoke
 
   package:
     runs-on: ubuntu-latest
