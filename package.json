@@ -57,6 +57,8 @@
     "@vscode/test-electron": "^3.0.0"
   },
   "dependencies": {
+    "ignore": "^7.0.18",
+    "minimatch": "^10.2.6",
     "tar": "^7.5.23",
     "yauzl": "^3.4.0"
   },
