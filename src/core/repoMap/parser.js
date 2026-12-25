@@ -1,9 +1,35 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
 const fsPromises = require('node:fs/promises');
 const path = require('node:path');
 const TreeSitter = require('@vscode/tree-sitter-wasm');
+const treeSitterPackage = require('@vscode/tree-sitter-wasm/package.json');
 const { discoverSourceFiles } = require('./fileDiscovery');
+const { openRepositoryMapCache } = require('./cache');
 
 const WASM_DIRECTORY = path.dirname(require.resolve('@vscode/tree-sitter-wasm'));
+const SAFE_CACHE_ERROR_CODES = new Set([
+	'EACCES',
+	'EBUSY',
+	'EEXIST',
+	'EINVAL',
+	'EIO',
+	'EISDIR',
+	'ELOOP',
+	'EMFILE',
+	'ENFILE',
+	'ENODEV',
+	'ENOENT',
+	'ENOSPC',
+	'ENOTDIR',
+	'ENOTEMPTY',
+	'EPERM',
+	'EROFS',
+]);
+const PARSER_FINGERPRINT = crypto.createHash('sha256')
+	.update(`tree-sitter-wasm:${treeSitterPackage.version}\0`)
+	.update(fs.readFileSync(__filename))
+	.digest('hex');
 const MAX_SIGNATURE_LENGTH = 200;
 const MAX_CONTEXT_LENGTH = 160;
 const LANGUAGE_BY_EXTENSION = new Map([
@@ -50,6 +76,12 @@ const PARAMETER_NODE_TYPES = new Set([
 	'typed_default_parameter',
 	'typed_parameter',
 ]);
+
+function getSafeCacheErrorCode(error) {
+	return error && typeof error.code === 'string' && SAFE_CACHE_ERROR_CODES.has(error.code)
+		? error.code
+		: 'unknown';
+}
 
 let parserInitialization;
 const languagePromises = new Map();
@@ -325,18 +357,21 @@ function findFirstParseError(root) {
 				column: node.startPosition.column + 1,
 			};
 		}
-		for (let index = node.namedChildCount - 1; index >= 0; index -= 1) {
-			stack.push(node.namedChild(index));
+		for (let index = node.childCount - 1; index >= 0; index -= 1) {
+			const child = node.child(index);
+			if (child) {
+				stack.push(child);
+			}
 		}
 	}
-	return { kind: 'syntax-error', line: null, column: null };
+	return { kind: 'parser-error', line: null, column: null };
 }
 
 function toRelativePath(relativePath) {
 	return relativePath.split(path.sep).join('/');
 }
 
-async function parseDiscoveredFile(file, languageName, fileSystem) {
+async function parseSourceFile(file, languageName, source) {
 	const result = {
 		path: toRelativePath(file.relativePath),
 		language: languageName,
@@ -344,15 +379,6 @@ async function parseDiscoveredFile(file, languageName, fileSystem) {
 		symbols: [],
 		references: [],
 	};
-	let source;
-	try {
-		source = await fileSystem.readFile(file.path, 'utf8');
-	} catch (error) {
-		result.status = 'read-error';
-		result.error = { code: error.code || 'READ_ERROR' };
-		return result;
-	}
-
 	const language = await loadLanguage(languageName);
 	const parser = new TreeSitter.Parser();
 	parser.setLanguage(language);
@@ -405,11 +431,29 @@ async function parseDiscoveredFile(file, languageName, fileSystem) {
 	}
 }
 
+async function parseDiscoveredFile(file, languageName, fileSystem) {
+	let source;
+	try {
+		source = await fileSystem.readFile(file.path, 'utf8');
+	} catch (error) {
+		return {
+			path: toRelativePath(file.relativePath),
+			language: languageName,
+			status: 'read-error',
+			error: { code: error.code || 'READ_ERROR' },
+			symbols: [],
+			references: [],
+		};
+	}
+	return parseSourceFile(file, languageName, source);
+}
+
 async function extractRepositoryMap(workspaceFolders, options = {}) {
 	const {
 		fileSystem = fsPromises,
 		maxFileBytes,
 		excludePatterns,
+		storageDirectory,
 	} = options;
 	const discoveryOptions = { fileSystem };
 	if (maxFileBytes !== undefined) {
@@ -420,21 +464,118 @@ async function extractRepositoryMap(workspaceFolders, options = {}) {
 	}
 
 	const discovery = await discoverSourceFiles(workspaceFolders, discoveryOptions);
+	const cacheByRoot = new Map();
+	const cachesByIdentity = new Map();
+	if (storageDirectory) {
+		for (const folder of workspaceFolders) {
+			const root = path.resolve(folder.uri.fsPath);
+			try {
+				let cache = await openRepositoryMapCache({
+					storageDirectory,
+					workspaceRoot: root,
+					parserFingerprint: PARSER_FINGERPRINT,
+					fileSystem,
+				});
+				if (cachesByIdentity.has(cache.workspaceIdentity)) {
+					cache = cachesByIdentity.get(cache.workspaceIdentity);
+				} else {
+					cachesByIdentity.set(cache.workspaceIdentity, cache);
+				}
+				cacheByRoot.set(root, cache);
+			} catch (error) {
+				console.error(
+					`[Brevity] Repository map cache open failed (code: ${getSafeCacheErrorCode(error)}).`,
+				);
+			}
+		}
+	}
+	const activePathsByCache = new Map();
+	for (const file of discovery.files) {
+		const cache = cacheByRoot.get(path.resolve(file.root));
+		if (!cache) {
+			continue;
+		}
+		if (!activePathsByCache.has(cache)) {
+			activePathsByCache.set(cache, new Set());
+		}
+		activePathsByCache.get(cache).add(toRelativePath(file.relativePath));
+	}
+	for (const cache of cachesByIdentity.values()) {
+		if (cache.recoveryReason) {
+			console.error(
+				`[Brevity] Repository map cache was invalidated (${cache.recoveryReason}); rebuilding it.`,
+			);
+		}
+		cache.retain(activePathsByCache.get(cache) || []);
+	}
+
 	const files = [];
 	for (const file of discovery.files) {
 		const extension = path.extname(file.relativePath).toLowerCase();
 		const languageName = LANGUAGE_BY_EXTENSION.get(extension);
+		const cache = cacheByRoot.get(path.resolve(file.root));
 		if (!languageName) {
-			files.push({
+			const unsupported = {
 				path: toRelativePath(file.relativePath),
 				status: 'unsupported',
+				symbols: [],
+				references: [],
+			};
+			if (!cache) {
+				files.push(unsupported);
+				continue;
+			}
+			let content;
+			try {
+				content = await fileSystem.readFile(file.path);
+			} catch (error) {
+				files.push({
+					...unsupported,
+					status: 'read-error',
+					error: { code: error.code || 'READ_ERROR' },
+				});
+				continue;
+			}
+			files.push(await cache.getOrParse(
+				unsupported.path,
+				content,
+				async () => unsupported,
+			));
+			continue;
+		}
+		if (!cache) {
+			files.push(await parseDiscoveredFile(file, languageName, fileSystem));
+			continue;
+		}
+		let content;
+		try {
+			content = await fileSystem.readFile(file.path);
+		} catch (error) {
+			files.push({
+				path: toRelativePath(file.relativePath),
+				language: languageName,
+				status: 'read-error',
+				error: { code: error.code || 'READ_ERROR' },
 				symbols: [],
 				references: [],
 			});
 			continue;
 		}
-		files.push(await parseDiscoveredFile(file, languageName, fileSystem));
+		files.push(await cache.getOrParse(
+			toRelativePath(file.relativePath),
+			content,
+			async () => parseSourceFile(file, languageName, Buffer.from(content).toString('utf8')),
+		));
 	}
+	await Promise.all([...cachesByIdentity.values()].map(async (cache) => {
+		try {
+			await cache.save();
+		} catch (error) {
+			console.error(
+				`[Brevity] Repository map cache save failed (code: ${getSafeCacheErrorCode(error)}).`,
+			);
+		}
+	}));
 
 	files.sort((left, right) =>
 		left.path < right.path ? -1 : left.path > right.path ? 1 : 0);

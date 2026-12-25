@@ -6,6 +6,9 @@ const {
 	cleanupLegacyHooks,
 	resolvePersonalHookDirectory,
 } = require('./src/core/legacyHookCleanup');
+const {
+	removeWorkspaceRepositoryMapCache,
+} = require('./src/core/repoMap/cache');
 
 let pendingSetup = Promise.resolve();
 const PERSONAL_SKILL_MIGRATION_KEY = 'legacyPersonalSkillRemoved';
@@ -74,6 +77,10 @@ function activate(context) {
 		await removeLegacyHooks(folders);
 		skillManager.workspaceFolders = folders;
 		const results = await skillManager.uninstallWorkspace();
+		await Promise.all(folders.map((folder) => removeWorkspaceRepositoryMapCache({
+			storageDirectory: context.globalStorageUri.fsPath,
+			workspaceRoot: folder.uri.fsPath,
+		})));
 		return { ok: true, removed: results.some((result) => result.removed) };
 	}
 
@@ -90,8 +97,8 @@ function activate(context) {
 	function queue(task) {
 		pendingSetup = pendingSetup
 			.then(task)
-			.catch((error) => {
-				console.error(`[Brevity] ${error.message}`);
+			.catch(() => {
+				console.error('[Brevity] Workspace operation failed.');
 				return null;
 			});
 		return pendingSetup;
@@ -130,11 +137,17 @@ function activate(context) {
 	context.subscriptions.push(
 		activateCommand,
 		removeCommand,
-		vscode.workspace.onDidChangeWorkspaceFolders((event) => {
-			if (event.added.length > 0) {
-				queue(() => removeLegacyHooks(event.added));
+		vscode.workspace.onDidChangeWorkspaceFolders((event) => queue(async () => {
+			if (event.removed.length > 0) {
+				await Promise.all(event.removed.map((folder) => removeWorkspaceRepositoryMapCache({
+					storageDirectory: context.globalStorageUri.fsPath,
+					workspaceRoot: folder.uri.fsPath,
+				})));
 			}
-		}),
+			if (event.added.length > 0) {
+				await removeLegacyHooks(event.added);
+			}
+		})),
 	);
 
 	queue(cleanPreviousInstallations);

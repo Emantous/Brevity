@@ -1,6 +1,12 @@
 import globals from "globals";
 
 export default [{
+    ignores: [
+        ".vscode-test/**",
+        "test/fixtures/repo-map/malformed.js",
+        "test/fixtures/repo-map/missing-close.js",
+    ],
+}, {
     files: ["**/*.js"],
     languageOptions: {
         globals: {

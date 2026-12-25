@@ -55,7 +55,33 @@ enabled grammars extract symbols and identifier references from JavaScript,
 TypeScript/TSX, and Python. Files accepted by workspace discovery but without
 an enabled grammar are retained as path-only outlines; syntax errors are
 reported with their source location and do not produce symbols or references.
-The index stores relative paths, source line ranges, and short signatures or
-contexts—not full source text. Grammar updates are made by reviewing and
-pinning a parser-distribution release, its bundled grammar licenses, and the
-resulting VS Code package size.
+
+When an extension-storage directory is supplied to the parser, its compact
+per-file index is cached locally in VS Code extension storage, outside the
+workspace. Cache identity is the normalized absolute workspace-folder path;
+moving a folder therefore starts with a fresh cache instead of reusing records
+from its old location. The old identity is cleaned when VS Code reports the
+folder removed or Brevity is removed from that workspace; a move that is not
+reported as a workspace-folder removal may leave an unreachable old cache
+until that cleanup occurs. Each discovered file is fingerprinted with SHA-256
+over its exact bytes (not size or modification time), so same-size edits and
+edits with preserved timestamps are detected. Cache entries contain parse
+results, not source files; the map's file set is reconciled on every scan and
+consumers must rebuild relationships from the resulting current entries.
+
+Cache writes use a same-directory temporary file and atomic rename. Malformed,
+incompatible, or schema-version-mismatched data is discarded and rebuilt
+without writing to workspace files. Removing Brevity from a workspace deletes
+only that workspace folder's cache; removing a folder from the VS Code
+workspace does the same. Cache compatibility includes a fingerprint of the
+parser source and the `@vscode/tree-sitter-wasm` package version, so parser or
+grammar upgrades invalidate prior parse results even when file bytes have not
+changed. The cache schema is versioned independently and must be bumped when
+the stored index format changes.
+
+The index stores relative paths, source line ranges, and short source snippets
+(signatures up to 200 characters and reference contexts up to 160 characters),
+not complete source files. These snippets remain in local VS Code extension
+storage and are not written into the workspace. Grammar updates are made by
+reviewing and pinning a parser-distribution release, its bundled grammar
+licenses, and the resulting VS Code package size.
