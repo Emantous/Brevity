@@ -44,3 +44,18 @@ npm test
 The managed command tool is downloaded from its release and checked against a
 pinned SHA-256 checksum before use. Runtime files are stored in VS Code's
 extension storage.
+
+## Repository-map parsing
+
+The repository-map parser uses the MIT-licensed `@vscode/tree-sitter-wasm`
+0.3.1 distribution; its bundled JavaScript, TypeScript, and Python grammars are
+MIT-licensed. Its prebuilt WebAssembly runtime and grammars avoid
+platform-specific native binaries and repository-code execution. The currently
+enabled grammars extract symbols and identifier references from JavaScript,
+TypeScript/TSX, and Python. Files accepted by workspace discovery but without
+an enabled grammar are retained as path-only outlines; syntax errors are
+reported with their source location and do not produce symbols or references.
+The index stores relative paths, source line ranges, and short signatures or
+contexts—not full source text. Grammar updates are made by reviewing and
+pinning a parser-distribution release, its bundled grammar licenses, and the
+resulting VS Code package size.

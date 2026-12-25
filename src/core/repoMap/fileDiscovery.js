@@ -62,6 +62,7 @@ const SOURCE_EXTENSIONS = new Set([
 	'.ml',
 	'.mli',
 	'.mm',
+	'.mjs',
 	'.mts',
 	'.php',
 	'.pl',

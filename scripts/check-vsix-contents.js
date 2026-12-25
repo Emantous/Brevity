@@ -2,12 +2,22 @@ const yauzl = require('yauzl');
 const path = require('path');
 
 const archivePath = path.resolve(process.argv[2] || 'brevity.vsix');
+const REQUIRED_PARSER_FILES = new Set([
+	'extension/node_modules/@vscode/tree-sitter-wasm/LICENSE',
+	'extension/node_modules/@vscode/tree-sitter-wasm/package.json',
+	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.js',
+	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.wasm',
+	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-javascript.wasm',
+	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm',
+	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-tsx.wasm',
+	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-python.wasm',
+]);
 
 function isForbidden(entryName) {
 	const name = entryName.replace(/\\/g, '/');
 	const base = name.split('/').pop();
 	return (
-		name.includes('/node_modules/') ||
+		(name.includes('/node_modules/') && !REQUIRED_PARSER_FILES.has(name)) ||
 		name.includes('/.vscode-test/') ||
 		name.includes('/test/') ||
 		name.includes('/scripts/') ||
@@ -31,6 +41,7 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 	let hasPackageJson = false;
 	let hasExtensionEntry = false;
 	let hasCommandSkill = false;
+	const missingParserFiles = new Set(REQUIRED_PARSER_FILES);
 
 	zipFile.readEntry();
 	zipFile.on('entry', (entry) => {
@@ -43,6 +54,7 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 		if (entry.fileName === 'extension/skills/brevity-command-routing/SKILL.md') {
 			hasCommandSkill = true;
 		}
+		missingParserFiles.delete(entry.fileName);
 		if (isForbidden(entry.fileName)) {
 			forbidden.push(entry.fileName);
 		}
@@ -51,6 +63,10 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 	zipFile.on('end', () => {
 		if (!hasPackageJson || !hasExtensionEntry || !hasCommandSkill) {
 			console.error('VSIX is missing required extension/package.json, extension/extension.js, or the Brevity command skill');
+			process.exit(1);
+		}
+		if (missingParserFiles.size > 0) {
+			console.error(`VSIX is missing parser runtime files:\n${[...missingParserFiles].join('\n')}`);
 			process.exit(1);
 		}
 		if (forbidden.length > 0) {
