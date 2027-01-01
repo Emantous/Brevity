@@ -112,8 +112,11 @@ is the root. Discovery must remain bounded to `COPILOT_PROJECT_DIR`. It
 preserves `transformedPrompt` as the model-facing base and ignores
 `sessionId` and `timestamp`. For a relevant task, it builds a bounded map using
 the local index/cache/ranking/rendering pipeline. Ranking is implemented in
-`src/core/repoMap/ranking.js`; bounded rendering remains a later issue. It
-then appends navigation evidence to `transformedPrompt` in one
+`src/core/repoMap/ranking.js`; `src/core/repoMap/rendering.js` emits a compact
+JSON map capped at 8 KiB by exact UTF-8 size. It omits low-ranked entries,
+keeps unsupported files as path outlines, and marks inferred file links
+explicitly. Oversized signatures are omitted whole rather than cut off. The
+runner then appends navigation evidence to `transformedPrompt` in one
 compact JSON response: `{"modifiedTransformedPrompt":"..."}`. The map contains
 relative paths and source line locations, and tells Copilot to open and verify
 each cited source. This replaces model-facing content, not the prompt shown in
