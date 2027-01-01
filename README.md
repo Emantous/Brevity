@@ -88,16 +88,16 @@ licenses, and the resulting VS Code package size.
 
 ## Task-aware map delivery decision (#41)
 
-Decision for #41; implementation belongs to #40. The intended path is a
-workspace-managed `.github/hooks/brevity-task-map.json` using Copilot CLI's
-native `userPromptTransformed` event and, once implemented, a local Brevity
-Node runner at `src/core/repoMap/promptHook.js`. Brevity's managed hook
-configuration and runner are not implemented yet. Issue #40 owns installing,
-updating, and removing the hook and wiring its runner path. This adds no VS
-Code command, setting, or status UI. Existing RTK skill and hook behavior
-remain unchanged.
+Decision for #41; implemented in #40. Activation manages a workspace
+`.github/hooks/brevity-task-map.json` using Copilot CLI's native
+`userPromptTransformed` event and the local Node runner at
+`src/core/repoMap/promptHook.js`. It merges into a valid existing hooks file
+without changing unrelated entries; unsupported or unsafe configurations are
+left untouched. Removal deletes only Brevity's marked entry and removes the
+file only when nothing else remains. This adds no VS Code command, setting, or
+status UI. Existing RTK skill and hook behavior remain unchanged.
 
-The intended runner contract is to read one event JSON object from stdin.
+The runner reads one event JSON object from stdin.
 `prompt`, `transformedPrompt`, and `cwd` are strings; `sessionId` is a string
 and `timestamp` is an epoch-millisecond integer.
 
@@ -105,7 +105,7 @@ and `timestamp` is an epoch-millisecond integer.
 {"prompt":"...","transformedPrompt":"...","cwd":"...","sessionId":"...","timestamp":123}
 ```
 
-The intended runner uses `prompt` for relevance and `COPILOT_PROJECT_DIR` as
+It uses `prompt` for relevance and `COPILOT_PROJECT_DIR` as
 the repository root (or the working directory when outside a repository), as
 reported by local `copilot help environment`; it must not assume event `cwd`
 is the root. Discovery must remain bounded to `COPILOT_PROJECT_DIR`. It
@@ -123,10 +123,9 @@ each cited source. This replaces model-facing content, not the prompt shown in
 the timeline. The runner makes no external API calls; Copilot CLI chooses its
 ordinary model transport.
 
-The intended fail-open behavior for an irrelevant prompt, no map, or any
-handled runner error is to write `{}` and exit successfully, leaving the
-transformed prompt unchanged so the normal turn continues. Diagnostics, if
-any, go to stderr; stdout contains only response JSON.
+For an irrelevant prompt, no map, or handled runner error it writes `{}` and
+exits successfully, leaving the transformed prompt unchanged so the normal
+turn continues. Diagnostics go to stderr; stdout contains only response JSON.
 
 This is preferable to a workspace skill, which is task-selected and cannot
 guarantee delivery; an MCP/local tool, which the model must choose; or static
@@ -146,6 +145,5 @@ Documentation and local CLI-help contracts have been checked. A separate
 temporary command-hook probe in an isolated trusted repository, with
 `COPILOT_OFFLINE=true` and a localhost OpenAI-compatible mock, confirmed that
 a marker returned in `modifiedTransformedPrompt` reached the model request
-(CLI exit 0; no external requests). This proves Copilot CLI hook delivery, not
-the not-yet-implemented Brevity runner or map pipeline. Issue #40 owns runner
-tests and exercising that implementation under Copilot CLI.
+(CLI exit 0; no external requests). Unit tests cover the Brevity runner,
+managed hook lifecycle, and fail-open response contract.

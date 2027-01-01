@@ -1,7 +1,8 @@
 const yauzl = require('yauzl');
 const path = require('path');
+const packageJson = require('../package.json');
 
-const archivePath = path.resolve(process.argv[2] || 'brevity.vsix');
+const archivePath = path.resolve(process.argv[2] || `brevity-${packageJson.version}.vsix`);
 const REQUIRED_PARSER_FILES = new Set([
 	'extension/node_modules/@vscode/tree-sitter-wasm/LICENSE',
 	'extension/node_modules/@vscode/tree-sitter-wasm/package.json',
@@ -11,6 +12,15 @@ const REQUIRED_PARSER_FILES = new Set([
 	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm',
 	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-tsx.wasm',
 	'extension/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-python.wasm',
+]);
+const REQUIRED_REPOSITORY_MAP_FILES = new Set([
+	'extension/src/core/repoMap/cache.js',
+	'extension/src/core/repoMap/fileDiscovery.js',
+	'extension/src/core/repoMap/hookManager.js',
+	'extension/src/core/repoMap/parser.js',
+	'extension/src/core/repoMap/promptHook.js',
+	'extension/src/core/repoMap/ranking.js',
+	'extension/src/core/repoMap/rendering.js',
 ]);
 
 function isForbidden(entryName) {
@@ -42,6 +52,7 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 	let hasExtensionEntry = false;
 	let hasCommandSkill = false;
 	const missingParserFiles = new Set(REQUIRED_PARSER_FILES);
+	const missingRepositoryMapFiles = new Set(REQUIRED_REPOSITORY_MAP_FILES);
 
 	zipFile.readEntry();
 	zipFile.on('entry', (entry) => {
@@ -55,6 +66,7 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 			hasCommandSkill = true;
 		}
 		missingParserFiles.delete(entry.fileName);
+		missingRepositoryMapFiles.delete(entry.fileName);
 		if (isForbidden(entry.fileName)) {
 			forbidden.push(entry.fileName);
 		}
@@ -67,6 +79,10 @@ yauzl.open(archivePath, { lazyEntries: true }, (openError, zipFile) => {
 		}
 		if (missingParserFiles.size > 0) {
 			console.error(`VSIX is missing parser runtime files:\n${[...missingParserFiles].join('\n')}`);
+			process.exit(1);
+		}
+		if (missingRepositoryMapFiles.size > 0) {
+			console.error(`VSIX is missing repository-map runtime files:\n${[...missingRepositoryMapFiles].join('\n')}`);
 			process.exit(1);
 		}
 		if (forbidden.length > 0) {
