@@ -111,8 +111,9 @@ reported by local `copilot help environment`; it must not assume event `cwd`
 is the root. Discovery must remain bounded to `COPILOT_PROJECT_DIR`. It
 preserves `transformedPrompt` as the model-facing base and ignores
 `sessionId` and `timestamp`. For a relevant task, it builds a bounded map using
-the local index/cache/ranking/rendering pipeline (ranking and rendering are
-later issues), then appends navigation evidence to `transformedPrompt` in one
+the local index/cache/ranking/rendering pipeline. Ranking is implemented in
+`src/core/repoMap/ranking.js`; bounded rendering remains a later issue. It
+then appends navigation evidence to `transformedPrompt` in one
 compact JSON response: `{"modifiedTransformedPrompt":"..."}`. The map contains
 relative paths and source line locations, and tells Copilot to open and verify
 each cited source. This replaces model-facing content, not the prompt shown in
