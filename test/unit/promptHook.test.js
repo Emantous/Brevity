@@ -42,6 +42,7 @@ test('adds a ranked map to the transformed prompt using the Copilot project root
 
 		assert.ok(result.modifiedTransformedPrompt.startsWith('Original transformed prompt\n\n'));
 		assert.deepEqual(map.files.map((file) => file.path), ['src/workflow.js']);
+		assert.ok(!result.modifiedTransformedPrompt.includes('wrong.js'));
 		assert.ok(map.files[0].symbols.some((symbol) => symbol.name === 'applyChanges'));
 		assert.deepEqual(errors, []);
 		assert.ok((await fsPromises.readdir(path.join(storageDirectory, 'repo-map-cache'))).length > 0);
@@ -65,6 +66,22 @@ test('leaves irrelevant prompts unchanged and logs malformed events', async () =
 	assert.deepEqual(malformed, {});
 	assert.equal(messages.length, 1);
 	assert.match(messages[0], /invalid-input/);
+});
+
+test('fails open and logs a generation failure without altering the prompt', async () => {
+	const messages = [];
+	const result = await runPromptHook({
+		prompt: 'Update applyChanges',
+		transformedPrompt: 'Original prompt',
+	}, {}, (message) => messages.push(message), {
+		extractRepositoryMap: async () => {
+			throw Object.assign(new Error('simulated file read failure'), { code: 'EIO' });
+		},
+	});
+
+	assert.deepEqual(result, {});
+	assert.equal(messages.length, 1);
+	assert.match(messages[0], /Repository map hook failed \(code: EIO\)/);
 });
 
 test('writes only a fail-open JSON response to stdout for invalid stdin', () => {

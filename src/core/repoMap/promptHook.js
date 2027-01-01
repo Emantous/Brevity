@@ -11,7 +11,12 @@ function safeErrorCode(error) {
 	return error && typeof error.code === 'string' ? error.code : 'unknown';
 }
 
-async function runPromptHook(event, environment = process.env, logError = () => {}) {
+async function runPromptHook(
+	event,
+	environment = process.env,
+	logError = () => {},
+	dependencies = {},
+) {
 	if (!isValidEvent(event)) {
 		logError('[Brevity] Repository map hook skipped (invalid-input).');
 		return {};
@@ -19,9 +24,10 @@ async function runPromptHook(event, environment = process.env, logError = () => 
 
 	try {
 		const path = require('node:path');
-		const { extractRepositoryMap } = require('./parser');
 		const { rankRepositoryMap } = require('./ranking');
 		const { renderRepositoryMap } = require('./rendering');
+		const extractRepositoryMap = dependencies.extractRepositoryMap ||
+			require('./parser').extractRepositoryMap;
 		const workspaceRoot = path.resolve(
 			typeof environment.COPILOT_PROJECT_DIR === 'string' &&
 				environment.COPILOT_PROJECT_DIR.trim()

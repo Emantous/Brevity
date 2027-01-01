@@ -20,12 +20,13 @@ async function createWorkspace() {
 	};
 }
 
-function createManager(root, output = () => {}) {
+function createManager(root, output = () => {}, fileSystem = fsPromises) {
 	return new RepositoryMapHookManager({
 		workspaceFolders: [root],
 		runnerPath: path.join('extension path', 'src', 'core', 'repoMap', 'promptHook.js'),
 		cacheDirectory: path.join(root, 'extension storage'),
 		output,
+		fileSystem,
 	});
 }
 
@@ -162,6 +163,21 @@ test('refuses symlink destinations without changing their targets', async () => 
 	}
 });
 
+test('refuses symlinked hook directories without writing outside the workspace', async () => {
+	const workspace = await createWorkspace();
+	const outside = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'brevity-map-hook-outside-'));
+	const githubDirectory = path.join(workspace.root, '.github');
+
+	try {
+		await fsPromises.symlink(outside, githubDirectory);
+		assert.equal((await createManager(workspace.root).installWorkspace())[0].error, true);
+		assert.deepEqual(await fsPromises.readdir(outside), []);
+	} finally {
+		await fsPromises.rm(workspace.root, { recursive: true, force: true });
+		await fsPromises.rm(outside, { recursive: true, force: true });
+	}
+});
+
 test('leaves malformed configuration untouched and reports the failure', async () => {
 	const workspace = await createWorkspace();
 	const messages = [];
@@ -173,6 +189,34 @@ test('leaves malformed configuration untouched and reports the failure', async (
 		assert.equal((await manager.installWorkspace())[0].error, true);
 		assert.equal(await fsPromises.readFile(workspace.hookPath, 'utf8'), '{invalid');
 		assert.ok(messages.some((message) => message.includes('installation failed')));
+	} finally {
+		await fsPromises.rm(workspace.root, { recursive: true, force: true });
+	}
+});
+
+test('atomic write failure preserves the previous configuration and removes its temporary file', async () => {
+	const workspace = await createWorkspace();
+	const original = JSON.stringify({ version: 1, hooks: { sessionStart: [] } });
+	const messages = [];
+	const fileSystem = {
+		...fsPromises,
+		rename: async () => {
+			throw Object.assign(new Error('simulated rename failure'), { code: 'EIO' });
+		},
+	};
+	const manager = createManager(workspace.root, (message) => messages.push(message), fileSystem);
+
+	try {
+		await fsPromises.mkdir(path.dirname(workspace.hookPath), { recursive: true });
+		await fsPromises.writeFile(workspace.hookPath, original);
+		assert.equal((await manager.installWorkspace())[0].error, true);
+		assert.equal(await fsPromises.readFile(workspace.hookPath, 'utf8'), original);
+		assert.deepEqual(
+			(await fsPromises.readdir(path.dirname(workspace.hookPath)))
+				.filter((name) => name.endsWith('.tmp')),
+			[],
+		);
+		assert.ok(messages.some((message) => message.includes('code: EIO')));
 	} finally {
 		await fsPromises.rm(workspace.root, { recursive: true, force: true });
 	}

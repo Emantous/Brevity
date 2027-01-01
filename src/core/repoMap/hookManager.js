@@ -33,7 +33,7 @@ function getErrorCode(error) {
 	return error && typeof error.code === 'string' ? error.code : 'unknown';
 }
 
-async function assertSafeWorkspacePath(rootPath, targetPath) {
+async function assertSafeWorkspacePath(rootPath, targetPath, fileSystem = fsPromises) {
 	const root = path.resolve(rootPath);
 	const target = path.resolve(targetPath);
 	const relativePath = path.relative(root, target);
@@ -52,7 +52,7 @@ async function assertSafeWorkspacePath(rootPath, targetPath) {
 			currentPath = path.join(currentPath, segment);
 		}
 		try {
-			const stat = await fsPromises.lstat(currentPath);
+			const stat = await fileSystem.lstat(currentPath);
 			if (stat.isSymbolicLink()) {
 				throw new Error('Hook destination contains a symbolic link.');
 			}
@@ -89,11 +89,11 @@ function getManagedEntry(runnerPath, cacheDirectory) {
 	};
 }
 
-async function readConfiguration(target, workspaceRoot) {
-	await assertSafeWorkspacePath(workspaceRoot, target);
+async function readConfiguration(target, workspaceRoot, fileSystem = fsPromises) {
+	await assertSafeWorkspacePath(workspaceRoot, target, fileSystem);
 	let stat;
 	try {
-		stat = await fsPromises.lstat(target);
+		stat = await fileSystem.lstat(target);
 	} catch (error) {
 		if (error.code === 'ENOENT') {
 			return null;
@@ -103,26 +103,26 @@ async function readConfiguration(target, workspaceRoot) {
 	if (stat.isSymbolicLink() || !stat.isFile()) {
 		throw new Error('Hook configuration is not a regular file.');
 	}
-	const source = await fsPromises.readFile(target, 'utf8');
+	const source = await fileSystem.readFile(target, 'utf8');
 	return { config: JSON.parse(source), mode: stat.mode & 0o777 };
 }
 
-async function writeConfiguration(target, workspaceRoot, config, mode) {
-	await fsPromises.mkdir(path.dirname(target), { recursive: true });
-	await assertSafeWorkspacePath(workspaceRoot, target);
+async function writeConfiguration(target, workspaceRoot, config, mode, fileSystem = fsPromises) {
+	await fileSystem.mkdir(path.dirname(target), { recursive: true });
+	await assertSafeWorkspacePath(workspaceRoot, target, fileSystem);
 	const temporaryPath = `${target}.${process.pid}.${Date.now()}.tmp`;
 	try {
-		const handle = await fsPromises.open(temporaryPath, 'wx', mode);
+		const handle = await fileSystem.open(temporaryPath, 'wx', mode);
 		try {
 			await handle.writeFile(`${JSON.stringify(config, null, 2)}\n`, 'utf8');
 			await handle.sync();
 		} finally {
 			await handle.close();
 		}
-		await assertSafeWorkspacePath(workspaceRoot, target);
-		await fsPromises.rename(temporaryPath, target);
+		await assertSafeWorkspacePath(workspaceRoot, target, fileSystem);
+		await fileSystem.rename(temporaryPath, target);
 	} catch (error) {
-		await fsPromises.rm(temporaryPath, { force: true });
+		await fileSystem.rm(temporaryPath, { force: true });
 		throw error;
 	}
 }
@@ -152,11 +152,13 @@ class RepositoryMapHookManager {
 		runnerPath,
 		cacheDirectory,
 		output = () => {},
+		fileSystem = fsPromises,
 	}) {
 		this.workspaceFolders = workspaceFolders;
 		this.runnerPath = runnerPath;
 		this.cacheDirectory = cacheDirectory;
 		this.output = output;
+		this.fileSystem = fileSystem;
 	}
 
 	getWorkspaceTargets() {
@@ -174,7 +176,7 @@ class RepositoryMapHookManager {
 		const results = [];
 		for (const target of targets) {
 			try {
-				const existing = await readConfiguration(target.path, target.root);
+				const existing = await readConfiguration(target.path, target.root, this.fileSystem);
 				const config = existing ? existing.config : createConfiguration();
 				if (existing) {
 					getPromptHooks(config);
@@ -189,6 +191,7 @@ class RepositoryMapHookManager {
 					target.root,
 					config,
 					existing ? existing.mode : 0o600,
+					this.fileSystem,
 				);
 				this.output(`Installed Brevity repository-map hook: ${target.path}`);
 				results.push({ path: target.path, installed: true, conflict: false });
@@ -210,7 +213,7 @@ class RepositoryMapHookManager {
 		const results = [];
 		for (const target of targets) {
 			try {
-				const existing = await readConfiguration(target.path, target.root);
+				const existing = await readConfiguration(target.path, target.root, this.fileSystem);
 				if (!existing || !hasManagedHook(existing.config)) {
 					results.push({ path: target.path, removed: false });
 					continue;
@@ -226,16 +229,22 @@ class RepositoryMapHookManager {
 					Object.keys(config.hooks).length === 0 &&
 					Object.keys(config).every((key) => ['version', 'hooks'].includes(key))
 				) {
-					await fsPromises.unlink(target.path);
+					await this.fileSystem.unlink(target.path);
 					try {
-						await fsPromises.rmdir(path.dirname(target.path));
+						await this.fileSystem.rmdir(path.dirname(target.path));
 					} catch (error) {
 						if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') {
 							throw error;
 						}
 					}
 				} else {
-					await writeConfiguration(target.path, target.root, config, existing.mode);
+					await writeConfiguration(
+						target.path,
+						target.root,
+						config,
+						existing.mode,
+						this.fileSystem,
+					);
 				}
 				this.output(`Removed Brevity repository-map hook: ${target.path}`);
 				results.push({ path: target.path, removed: true });

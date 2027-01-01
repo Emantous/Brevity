@@ -13,7 +13,8 @@ suite('Extension Test Suite', () => {
 		const commands = packageJson.contributes.commands.map((command) => command.command);
 		assert.ok(commands.includes('brevity.activate'));
 		assert.ok(commands.includes('brevity.remove'));
-		assert.equal(commands.length, 2);
+		assert.deepStrictEqual(commands, ['brevity.activate', 'brevity.remove']);
+		assert.strictEqual(packageJson.contributes.configuration, undefined);
 	});
 
 	test('RTK assets map supported platforms', () => {

@@ -89,6 +89,27 @@ test('renders unsupported files as path outlines and handles empty maps', () => 
 	assert.equal(empty.omittedSymbols, 0);
 });
 
+test('renders a stable exact map for a single source definition', () => {
+	const file = makeFile('src/map.js', 'updateMap', 'function updateMap() {}');
+	const map = JSON.parse(renderRepositoryMap(makeRanking([file]), [file]).text);
+
+	assert.deepEqual(map, {
+		version: 1,
+		instruction: 'Navigation hints only; open cited source files to verify.',
+		files: [{
+			path: 'src/map.js',
+			symbols: [{
+				name: 'updateMap',
+				kind: 'function',
+				location: { start: 2, end: 4 },
+				signature: 'function updateMap() {}',
+			}],
+		}],
+		inferredFileLinks: [],
+		omitted: { files: 0, symbols: 0, relationships: 0 },
+	});
+});
+
 test('preserves direct reference locations and labels inferred file links', () => {
 	const from = makeFile('src/from.js', 'from', 'function from() {}');
 	const to = makeFile('src/to.js', 'to', 'function to() {}');

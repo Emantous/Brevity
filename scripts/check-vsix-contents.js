@@ -1,8 +1,12 @@
+const fs = require('node:fs');
 const yauzl = require('yauzl');
 const path = require('path');
 const packageJson = require('../package.json');
 
-const archivePath = path.resolve(process.argv[2] || `brevity-${packageJson.version}.vsix`);
+const defaultArchive = fs.existsSync(path.resolve('brevity.vsix'))
+	? 'brevity.vsix'
+	: `brevity-${packageJson.version}.vsix`;
+const archivePath = path.resolve(process.argv[2] || defaultArchive);
 const REQUIRED_PARSER_FILES = new Set([
 	'extension/node_modules/@vscode/tree-sitter-wasm/LICENSE',
 	'extension/node_modules/@vscode/tree-sitter-wasm/package.json',
