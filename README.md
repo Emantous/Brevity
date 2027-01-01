@@ -170,6 +170,6 @@ For a complete-task comparison, run each task from the pilot output once with
 Brevity removed and once with it activated, using fresh Copilot sessions and
 the same model. Record task correctness, provider-reported input usage when
 available, elapsed time, and source files read; include cold and cached
-indexing time from the offline report. Do not infer savings from map size
-alone or publish a savings percentage before the complete-task comparison is
-measured.
+indexing time from the offline report. The initial three-task live comparison
+passed its focused tests but showed mixed per-task input usage, so it does not
+support a general savings claim. Do not infer savings from map size alone.

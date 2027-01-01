@@ -21,10 +21,11 @@ const TASKS = [
 	},
 	{
 		id: 'cross-file-change',
-		prompt: 'Add a grammar: update SOURCE_EXTENSIONS in fileDiscovery.js, LANGUAGE_BY_EXTENSION in parser.js, and repoMapParser.test.js together.',
+		prompt: 'Add .mjsx to SOURCE_EXTENSIONS in src/core/repoMap/fileDiscovery.js and map it to JavaScript in LANGUAGE_BY_EXTENSION in src/core/repoMap/parser.js. Add focused tests in test/unit/fileDiscovery.test.js and test/unit/repoMapParser.test.js while preserving .jsx support.',
 		expectedFiles: [
 			'src/core/repoMap/fileDiscovery.js',
 			'src/core/repoMap/parser.js',
+			'test/unit/fileDiscovery.test.js',
 			'test/unit/repoMapParser.test.js',
 		],
 		expectedSymbols: ['SOURCE_EXTENSIONS', 'LANGUAGE_BY_EXTENSION'],

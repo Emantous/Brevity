@@ -8,6 +8,7 @@ test('offline pilot finds expected files and symbols without model requests', as
 		['src/core/repoMap/promptHook.js', ['runPromptHook']],
 		['src/core/repoMap/fileDiscovery.js', ['SOURCE_EXTENSIONS']],
 		['src/core/repoMap/parser.js', ['LANGUAGE_BY_EXTENSION']],
+		['test/unit/fileDiscovery.test.js', []],
 		['test/unit/repoMapParser.test.js', []],
 	];
 	const files = definitions.map(([filePath, names]) => ({
