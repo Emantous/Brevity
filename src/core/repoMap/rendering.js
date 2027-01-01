@@ -28,15 +28,7 @@ function isValidLocation(location) {
 		location.end >= location.start;
 }
 
-function sameSymbol(left, right) {
-	return left.path === right.path &&
-		left.name === right.name &&
-		left.kind === right.kind &&
-		left.location.start === right.location.start &&
-		left.location.end === right.location.end;
-}
-
-function buildReference(symbol, edge, outgoing) {
+function buildReference(edge, outgoing) {
 	const endpoint = outgoing ? edge.to : edge.from;
 	return {
 		name: edge.reference.name,
@@ -50,22 +42,66 @@ function buildReference(symbol, edge, outgoing) {
 	};
 }
 
-function getSymbolReferences(symbol, edges, outgoing) {
-	return edges
-		.filter((edge) => {
-			if (edge.evidence !== 'direct' || !edge.reference ||
-				!isValidLocation(edge.reference.location) ||
-				!normalizeRelativePath((outgoing ? edge.to : edge.from).path)) {
-				return false;
-			}
-			const endpoint = outgoing ? edge.from : edge.to;
-			return endpoint.type === 'symbol' && sameSymbol(symbol, endpoint);
-		})
-		.map((edge) => buildReference(symbol, edge, outgoing))
-		.sort((left, right) =>
-			left.location.start - right.location.start ||
-			compareText(left.path, right.path) ||
-			compareText(left.symbol || '', right.symbol || ''));
+function symbolKey(symbol) {
+	return JSON.stringify([
+		symbol.path,
+		symbol.name,
+		symbol.kind,
+		symbol.location.start,
+		symbol.location.end,
+	]);
+}
+
+function compareReferences(left, right) {
+	return left.location.start - right.location.start ||
+		compareText(left.path, right.path) ||
+		compareText(left.symbol || '', right.symbol || '');
+}
+
+function createReferenceIndexes(edges) {
+	const outgoingBySymbol = new Map();
+	const incomingBySymbol = new Map();
+	const byFile = new Map();
+
+	for (const edge of edges) {
+		if (edge.evidence !== 'direct' || !edge.reference ||
+			!isValidLocation(edge.reference.location)) {
+			continue;
+		}
+
+		if (edge.from.type === 'symbol' && normalizeRelativePath(edge.to.path)) {
+			const key = symbolKey(edge.from);
+			const references = outgoingBySymbol.get(key) || [];
+			references.push(buildReference(edge, true));
+			outgoingBySymbol.set(key, references);
+		}
+		if (edge.to.type === 'symbol' && normalizeRelativePath(edge.from.path)) {
+			const key = symbolKey(edge.to);
+			const references = incomingBySymbol.get(key) || [];
+			references.push(buildReference(edge, false));
+			incomingBySymbol.set(key, references);
+		}
+		if (edge.from.type === 'file' && normalizeRelativePath(edge.to.path)) {
+			const references = byFile.get(edge.from.path) || [];
+			references.push({
+				name: edge.reference.name,
+				location: edge.reference.location,
+				evidence: 'source-reference',
+				path: normalizeRelativePath(edge.to.path),
+				...(edge.to.type === 'symbol' ? { symbol: edge.to.name } : {}),
+				...(edge.to.location ? { targetLocation: edge.to.location } : {}),
+			});
+			byFile.set(edge.from.path, references);
+		}
+	}
+
+	for (const index of [outgoingBySymbol, incomingBySymbol, byFile]) {
+		for (const references of index.values()) {
+			references.sort(compareReferences);
+		}
+	}
+
+	return { outgoingBySymbol, incomingBySymbol, byFile };
 }
 
 function getReferenceSummary(references) {
@@ -74,29 +110,6 @@ function getReferenceSummary(references) {
 		references: selected,
 		omitted: references.length - selected.length,
 	};
-}
-
-function getFileReferences(filePath, edges) {
-	return edges
-		.filter((edge) =>
-			edge.evidence === 'direct' &&
-			edge.from.type === 'file' &&
-			edge.from.path === filePath &&
-			edge.reference &&
-			isValidLocation(edge.reference.location) &&
-			normalizeRelativePath(edge.to.path))
-		.map((edge) => ({
-			name: edge.reference.name,
-			location: edge.reference.location,
-			evidence: 'source-reference',
-			path: normalizeRelativePath(edge.to.path),
-			...(edge.to.type === 'symbol' ? { symbol: edge.to.name } : {}),
-			...(edge.to.location ? { targetLocation: edge.to.location } : {}),
-		}))
-		.sort((left, right) =>
-			left.location.start - right.location.start ||
-			compareText(left.path, right.path) ||
-			compareText(left.symbol || '', right.symbol || ''));
 }
 
 function serialize(map) {
@@ -114,13 +127,18 @@ function createMap() {
 	};
 }
 
-function fitsBudget(map, maxBytes) {
-	return serialize(map).byteLength <= maxBytes;
+function updateOmittedCount(map, key, value, currentSize) {
+	const previousValue = map.omitted[key];
+	map.omitted[key] = value;
+	return currentSize +
+		Buffer.byteLength(JSON.stringify(value), 'utf8') -
+		Buffer.byteLength(JSON.stringify(previousValue), 'utf8');
 }
 
-function addSymbolEntry(map, symbol, edges, maxBytes) {
-	const outgoing = getReferenceSummary(getSymbolReferences(symbol, edges, true));
-	const incoming = getReferenceSummary(getSymbolReferences(symbol, edges, false));
+function addSymbolEntry(map, fileEntry, symbol, referenceIndexes, maxBytes, currentSize) {
+	const key = symbolKey(symbol);
+	const outgoing = getReferenceSummary(referenceIndexes.outgoingBySymbol.get(key) || []);
+	const incoming = getReferenceSummary(referenceIndexes.incomingBySymbol.get(key) || []);
 	const entry = {
 		name: symbol.name,
 		kind: symbol.kind,
@@ -148,14 +166,23 @@ function addSymbolEntry(map, symbol, edges, maxBytes) {
 	];
 
 	for (const variant of variants) {
-		map.files[map.files.length - 1].symbols.push(variant);
-		if (fitsBudget(map, maxBytes)) {
-			map.omitted.symbols = Math.max(0, map.omitted.symbols - 1);
-			return true;
+		const variantSize = Buffer.byteLength(JSON.stringify(variant), 'utf8') +
+			(fileEntry.symbols.length > 0 ? 1 : 0);
+		fileEntry.symbols.push(variant);
+		const previousCount = map.omitted.symbols;
+		const nextSize = updateOmittedCount(
+			map,
+			'symbols',
+			Math.max(0, previousCount - 1),
+			currentSize + variantSize,
+		);
+		if (nextSize <= maxBytes) {
+			return nextSize;
 		}
-		map.files[map.files.length - 1].symbols.pop();
+		map.omitted.symbols = previousCount;
+		fileEntry.symbols.pop();
 	}
-	return false;
+	return currentSize;
 }
 
 function renderRepositoryMap(ranking, parsedFiles, options = {}) {
@@ -176,28 +203,28 @@ function renderRepositoryMap(ranking, parsedFiles, options = {}) {
 	const sourceFiles = new Map(parsedFiles
 		.filter((file) => file && normalizeRelativePath(file.path))
 		.map((file) => [normalizeRelativePath(file.path), file]));
-	const symbolsByPath = new Map();
-	for (const symbol of ranking.symbols) {
-		const normalizedPath = normalizeRelativePath(symbol.path);
-		if (!normalizedPath || typeof symbol.name !== 'string' ||
-			typeof symbol.kind !== 'string' || !isValidLocation(symbol.location)) {
-			continue;
-		}
-		if (!symbolsByPath.has(normalizedPath)) {
-			symbolsByPath.set(normalizedPath, []);
-		}
-		symbolsByPath.get(normalizedPath).push({ ...symbol, path: normalizedPath });
-	}
 
 	const map = createMap();
+	const relevantFiles = ranking.files.filter((file) => file.score > 0);
+	const selectedFiles = relevantFiles.length > 0 ? relevantFiles : ranking.files;
+	const selectedPaths = new Set(selectedFiles
+		.map((file) => normalizeRelativePath(file.path))
+		.filter(Boolean));
+	const possibleRelationshipCount = ranking.edges
+		.filter((edge) =>
+			edge.evidence === 'inferred' &&
+			selectedPaths.has(normalizeRelativePath(edge.from.path)) &&
+			selectedPaths.has(normalizeRelativePath(edge.to.path)))
+		.length;
 	map.omitted.files = ranking.files.length;
 	map.omitted.symbols = ranking.symbols.length;
-	const minimum = serialize(map);
-	if (minimum.byteLength > maxBytes) {
+	map.omitted.relationships = possibleRelationshipCount;
+	let mapByteLength = serialize(map).byteLength;
+	if (mapByteLength > maxBytes) {
 		throw new RangeError('maxBytes is too small for the empty repository map.');
 	}
 
-	for (const rankedFile of ranking.files) {
+	for (const rankedFile of selectedFiles) {
 		const filePath = normalizeRelativePath(rankedFile.path);
 		if (!filePath) {
 			continue;
@@ -213,28 +240,70 @@ function renderRepositoryMap(ranking, parsedFiles, options = {}) {
 		if (sourceFile && sourceFile.status === 'unsupported') {
 			fileEntry.outline = 'No symbol parser available; inspect this file directly.';
 		}
+		const fileSize = Buffer.byteLength(JSON.stringify(fileEntry), 'utf8') +
+			(map.files.length > 0 ? 1 : 0);
 		map.files.push(fileEntry);
-		if (!fitsBudget(map, maxBytes)) {
+		const previousCount = map.omitted.files;
+		const nextSize = updateOmittedCount(
+			map,
+			'files',
+			Math.max(0, previousCount - 1),
+			mapByteLength + fileSize,
+		);
+		if (nextSize > maxBytes) {
+			map.omitted.files = previousCount;
 			map.files.pop();
 			continue;
 		}
-		map.omitted.files = Math.max(0, map.omitted.files - 1);
-		const fileReferences = getFileReferences(filePath, ranking.edges);
-		if (fileReferences.length > 0) {
-			fileEntry.references = fileReferences.slice(0, MAX_REFERENCES_PER_SYMBOL);
-			if (fileReferences.length > MAX_REFERENCES_PER_SYMBOL) {
-				fileEntry.omittedReferences = fileReferences.length - MAX_REFERENCES_PER_SYMBOL;
-			}
-			if (!fitsBudget(map, maxBytes)) {
-				delete fileEntry.references;
-				fileEntry.omittedReferences = fileReferences.length;
-				if (!fitsBudget(map, maxBytes)) {
-					delete fileEntry.omittedReferences;
-				}
-			}
+		mapByteLength = nextSize;
+	}
+
+	const fileEntriesByPath = new Map(map.files.map((file) => [file.path, file]));
+	const referenceIndexes = createReferenceIndexes(ranking.edges);
+	for (const symbol of ranking.symbols) {
+		const filePath = normalizeRelativePath(symbol.path);
+		const fileEntry = fileEntriesByPath.get(filePath);
+		if (!fileEntry || !isValidLocation(symbol.location) ||
+			typeof symbol.name !== 'string' || typeof symbol.kind !== 'string') {
+			continue;
 		}
-		for (const symbol of symbolsByPath.get(filePath) || []) {
-			addSymbolEntry(map, symbol, ranking.edges, maxBytes);
+		mapByteLength = addSymbolEntry(
+			map,
+			fileEntry,
+			symbol,
+			referenceIndexes,
+			maxBytes,
+			mapByteLength,
+		);
+	}
+
+	for (const fileEntry of map.files) {
+		const fileReferences = referenceIndexes.byFile.get(fileEntry.path) || [];
+		if (fileReferences.length === 0) {
+			continue;
+		}
+		const previousSize = Buffer.byteLength(JSON.stringify(fileEntry), 'utf8');
+		fileEntry.references = fileReferences.slice(0, MAX_REFERENCES_PER_SYMBOL);
+		if (fileReferences.length > MAX_REFERENCES_PER_SYMBOL) {
+			fileEntry.omittedReferences = fileReferences.length - MAX_REFERENCES_PER_SYMBOL;
+		}
+		const nextSize = mapByteLength +
+			Buffer.byteLength(JSON.stringify(fileEntry), 'utf8') -
+			previousSize;
+		if (nextSize > maxBytes) {
+			delete fileEntry.references;
+			delete fileEntry.omittedReferences;
+			fileEntry.omittedReferences = fileReferences.length;
+			const omissionSize = mapByteLength +
+				Buffer.byteLength(JSON.stringify(fileEntry), 'utf8') -
+				previousSize;
+			if (omissionSize <= maxBytes) {
+				mapByteLength = omissionSize;
+			} else {
+				delete fileEntry.omittedReferences;
+			}
+		} else {
+			mapByteLength = nextSize;
 		}
 	}
 
@@ -254,17 +323,29 @@ function renderRepositoryMap(ranking, parsedFiles, options = {}) {
 		}))
 		.sort((left, right) =>
 			compareText(left.from, right.from) || compareText(left.to, right.to));
-	map.omitted.relationships = relationships.length;
 	for (const relationship of relationships) {
+		const relationshipSize = Buffer.byteLength(JSON.stringify(relationship), 'utf8') +
+			(map.inferredFileLinks.length > 0 ? 1 : 0);
 		map.inferredFileLinks.push(relationship);
-		if (fitsBudget(map, maxBytes)) {
-			map.omitted.relationships -= 1;
+		const previousCount = map.omitted.relationships;
+		const nextSize = updateOmittedCount(
+			map,
+			'relationships',
+			Math.max(0, previousCount - 1),
+			mapByteLength + relationshipSize,
+		);
+		if (nextSize <= maxBytes) {
+			mapByteLength = nextSize;
 		} else {
+			map.omitted.relationships = previousCount;
 			map.inferredFileLinks.pop();
 		}
 	}
 
 	const rendered = serialize(map);
+	if (rendered.byteLength !== mapByteLength) {
+		throw new Error('Repository map size accounting is inconsistent.');
+	}
 	if (rendered.byteLength > maxBytes) {
 		throw new Error('Repository map exceeded its configured size limit.');
 	}

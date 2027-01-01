@@ -90,3 +90,19 @@ test('uses current-work context at lower weight and keeps empty maps stable', ()
 	assert.deepEqual(empty, { files: [], symbols: [], edges: [] });
 	assert.deepEqual(rankRepositoryMap(FILES, ''), rankRepositoryMap(FILES, ''));
 });
+
+test('ranks an explicitly named symbol above other symbols from its mentioned file', () => {
+	const sameFile = [{
+		path: 'src/feature.js',
+		status: 'parsed',
+		symbols: [
+			{ path: 'src/feature.js', name: 'target', kind: 'function', location: { start: 1, end: 2 } },
+			{ path: 'src/feature.js', name: 'unrelated', kind: 'function', location: { start: 4, end: 5 } },
+		],
+		references: [],
+	}];
+	const result = rankRepositoryMap(sameFile, 'Update target in src/feature.js');
+
+	assert.ok(result.symbols.find((symbol) => symbol.name === 'target').score >
+		result.symbols.find((symbol) => symbol.name === 'unrelated').score);
+});

@@ -1,9 +1,10 @@
 # Brevity
 
-Brevity adds workspace-aware command routing to GitHub Copilot CLI. Activate it
-from VS Code to install a command-routing skill in the current repository. The
-extension manages the command tool used by the skill, so you don't need to
-install that tool or add it to your `PATH`.
+Brevity adds workspace-aware command routing and repository navigation hints to
+GitHub Copilot CLI. Activate it from VS Code to install a command-routing skill
+and task-aware repository-map hook in the current repository. The extension
+manages the command tool used by the skill, so you don't need to install that
+tool or add it to your `PATH`.
 
 RTK is the first command tool supported by Brevity.
 
@@ -13,6 +14,8 @@ RTK is the first command tool supported by Brevity.
   repository.
 - **Managed command tool:** Brevity downloads and verifies the tool it uses,
   then stores it in VS Code's extension storage.
+- **Task-aware repository map:** A compact local index helps Copilot find
+  relevant files and definitions for a coding request.
 - **Safe fallback:** commands the tool cannot handle continue through
   Copilot's normal terminal workflow.
 - **No chat rewriting:** Brevity works with terminal commands, not text typed
@@ -23,7 +26,7 @@ RTK is the first command tool supported by Brevity.
 1. Install and enable Brevity in VS Code.
 2. Open the repository where Brevity should be available.
 3. Run **Activate Brevity** from the Command Palette.
-4. Restart Copilot CLI to load the skill.
+4. Restart Copilot CLI to load the skill and repository-map hook.
 
 Copilot decides when to use a skill, so Brevity guides command routing but
 cannot guarantee every command will use the managed tool.
@@ -55,6 +58,10 @@ enabled grammars extract symbols and identifier references from JavaScript,
 TypeScript/TSX, and Python. Files accepted by workspace discovery but without
 an enabled grammar are retained as path-only outlines; syntax errors are
 reported with their source location and do not produce symbols or references.
+Discovery honors `.gitignore`, skips symlinks and files outside the selected
+workspace, and excludes common generated or dependency directories, credential
+files, and individual files larger than 1 MiB. The map is a navigation aid,
+not a source of truth; Copilot should open and verify cited source files.
 
 When an extension-storage directory is supplied to the parser, its compact
 per-file index is cached locally in VS Code extension storage, outside the
@@ -82,9 +89,11 @@ the stored index format changes.
 The index stores relative paths, source line ranges, and short source snippets
 (signatures up to 200 characters and reference contexts up to 160 characters),
 not complete source files. These snippets remain in local VS Code extension
-storage and are not written into the workspace. Grammar updates are made by
-reviewing and pinning a parser-distribution release, its bundled grammar
-licenses, and the resulting VS Code package size.
+storage and are not written into the workspace. Selected paths and snippets
+are included in the ordinary Copilot CLI prompt; Brevity does not send source
+code to a separate service. Grammar updates are made by reviewing and pinning
+a parser-distribution release, its bundled grammar licenses, and the resulting
+VS Code package size.
 
 ## Task-aware map delivery decision (#41)
 
@@ -147,3 +156,20 @@ temporary command-hook probe in an isolated trusted repository, with
 a marker returned in `modifiedTransformedPrompt` reached the model request
 (CLI exit 0; no external requests). Unit tests cover the Brevity runner,
 managed hook lifecycle, and fail-open response contract.
+
+## Repository-map pilot
+
+Run `node scripts/repo-map-pilot.js` from the repository root for a repeatable
+offline check. It measures first-run and cached indexing time, map size in
+bytes, map assembly time, and whether expected files and symbols appear for
+exact-symbol, unfamiliar-file, and cross-file tasks. It makes no model
+requests and reports no provider usage. A map's byte size is not a token-usage
+or task-quality measurement.
+
+For a complete-task comparison, run each task from the pilot output once with
+Brevity removed and once with it activated, using fresh Copilot sessions and
+the same model. Record task correctness, provider-reported input usage when
+available, elapsed time, and source files read; include cold and cached
+indexing time from the offline report. Do not infer savings from map size
+alone or publish a savings percentage before the complete-task comparison is
+measured.

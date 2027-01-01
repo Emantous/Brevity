@@ -110,6 +110,57 @@ test('renders a stable exact map for a single source definition', () => {
 	});
 });
 
+test('omits unrelated zero-score files when task-relevant entries exist', () => {
+	const relevant = makeFile('src/relevant.js', 'target', 'function target() {}', 5);
+	const unrelated = makeFile('src/unrelated.js', 'other', 'function other() {}', 0);
+	const ranking = makeRanking([relevant, unrelated]);
+	ranking.files[1].score = 0;
+	const map = JSON.parse(renderRepositoryMap(ranking, [relevant, unrelated]).text);
+
+	assert.deepEqual(map.files.map((file) => file.path), ['src/relevant.js']);
+	assert.equal(map.omitted.files, 1);
+});
+
+test('reserves the relationship omission count within the byte budget', () => {
+	const files = Array.from({ length: 50 }, (_, index) =>
+		makeFile(`src/item-${String(index).padStart(2, '0')}.js`, `item${index}`,
+			`function item${index}() { return '${'x'.repeat(160)}'; }`));
+	const ranking = makeRanking(files);
+	ranking.edges = files.flatMap((file, index) => files.slice(index + 1).map((other) => ({
+		from: { type: 'file', path: file.path },
+		to: { type: 'file', path: other.path },
+		evidence: 'inferred',
+		derivedFrom: 'symbol-reference',
+		count: 1,
+	})));
+	const result = renderRepositoryMap(ranking, files);
+	const map = JSON.parse(result.text);
+
+	assert.ok(result.byteLength <= MAX_RENDERED_MAP_BYTES);
+	assert.ok(map.omitted.relationships > 0);
+});
+
+test('accounts for UTF-8 bytes and keeps an omission count when file references do not fit', () => {
+	const file = makeFile('src/café.js', 'résumé', 'function résumé() { return "💡"; }');
+	const ranking = makeRanking([file]);
+	ranking.edges = [{
+		from: { type: 'file', path: file.path },
+		to: { type: 'file', path: 'src/target.js' },
+		evidence: 'direct',
+		reference: {
+			name: 'x'.repeat(20000),
+			location: { start: 5, end: 5 },
+		},
+	}];
+	const result = renderRepositoryMap(ranking, [file], { maxBytes: 300 });
+	const map = JSON.parse(result.text);
+
+	assert.equal(result.byteLength, Buffer.byteLength(result.text, 'utf8'));
+	assert.ok(result.byteLength <= 300);
+	assert.equal(map.files[0].references, undefined);
+	assert.equal(map.files[0].omittedReferences, 1);
+});
+
 test('preserves direct reference locations and labels inferred file links', () => {
 	const from = makeFile('src/from.js', 'from', 'function from() {}');
 	const to = makeFile('src/to.js', 'to', 'function to() {}');

@@ -2,6 +2,8 @@ const COMMON_IDENTIFIERS = new Set([
 	'callback',
 	'config',
 	'data',
+	'definition',
+	'definitions',
 	'error',
 	'get',
 	'handle',
@@ -11,9 +13,12 @@ const COMMON_IDENTIFIERS = new Set([
 	'name',
 	'options',
 	'require',
+	'related',
 	'result',
 	'run',
 	'set',
+	'symbol',
+	'symbols',
 	'type',
 	'value',
 ]);
@@ -288,8 +293,8 @@ function rankRepositoryMap(files, task, options = {}) {
 		.map((file) => [file.path, file]));
 
 	for (const [mentions, baseScore, label] of [
-		[taskMentions, 6, 'task'],
-		[contextMentions, 3, 'context'],
+		[taskMentions, 12, 'task'],
+		[contextMentions, 6, 'context'],
 	]) {
 		for (const identifier of mentions.identifiers) {
 			const candidates = symbols.filter((symbol) => symbol.name === identifier);
