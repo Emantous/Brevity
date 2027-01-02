@@ -5,6 +5,14 @@ test/**
 scripts/**
 docs/**
 node_modules/**
+!node_modules/@vscode/tree-sitter-wasm/package.json
+!node_modules/@vscode/tree-sitter-wasm/LICENSE
+!node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.js
+!node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.wasm
+!node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-javascript.wasm
+!node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm
+!node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-tsx.wasm
+!node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-python.wasm
 .vscode-test.mjs
 .env
 .env.*

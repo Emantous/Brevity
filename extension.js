@@ -6,6 +6,10 @@ const {
 	cleanupLegacyHooks,
 	resolvePersonalHookDirectory,
 } = require('./src/core/legacyHookCleanup');
+const {
+	removeWorkspaceRepositoryMapCache,
+} = require('./src/core/repoMap/cache');
+const { RepositoryMapHookManager } = require('./src/core/repoMap/hookManager');
 
 let pendingSetup = Promise.resolve();
 const PERSONAL_SKILL_MIGRATION_KEY = 'legacyPersonalSkillRemoved';
@@ -26,6 +30,18 @@ function activate(context) {
 		rtkExecutablePath: runtimeManager.executablePath,
 		output,
 	});
+	const repositoryMapHookManager = new RepositoryMapHookManager({
+		workspaceFolders: vscode.workspace.workspaceFolders,
+		runnerPath: context.asAbsolutePath(path.join(
+			'src',
+			'core',
+			'repoMap',
+			'promptHook.js',
+		)),
+		cacheDirectory: context.globalStorageUri.fsPath,
+		output,
+	});
+	let brevityActivated = false;
 	let runtimePromise;
 
 	async function ensureRuntime() {
@@ -59,9 +75,14 @@ function activate(context) {
 		await removeLegacyHooks(folders);
 		skillManager.workspaceFolders = folders;
 		const results = await skillManager.installWorkspace();
+		repositoryMapHookManager.workspaceFolders = folders;
+		const repositoryMapResults = await repositoryMapHookManager.installWorkspace();
+		brevityActivated = true;
 		return {
 			ok: true,
 			skillConflict: results.some((result) => result.conflict),
+			repositoryMapUnavailable: repositoryMapResults.some((result) =>
+				result.conflict || result.error),
 		};
 	}
 
@@ -73,8 +94,20 @@ function activate(context) {
 
 		await removeLegacyHooks(folders);
 		skillManager.workspaceFolders = folders;
+		repositoryMapHookManager.workspaceFolders = folders;
+		const repositoryMapResults = await repositoryMapHookManager.uninstallWorkspace();
 		const results = await skillManager.uninstallWorkspace();
-		return { ok: true, removed: results.some((result) => result.removed) };
+		await Promise.all(folders.map((folder) => removeWorkspaceRepositoryMapCache({
+			storageDirectory: context.globalStorageUri.fsPath,
+			workspaceRoot: folder.uri.fsPath,
+		})));
+		brevityActivated = false;
+		return {
+			ok: true,
+			removed: results.some((result) => result.removed) ||
+				repositoryMapResults.some((result) => result.removed),
+			repositoryMapError: repositoryMapResults.some((result) => result.error),
+		};
 	}
 
 	async function cleanPreviousInstallations() {
@@ -90,8 +123,8 @@ function activate(context) {
 	function queue(task) {
 		pendingSetup = pendingSetup
 			.then(task)
-			.catch((error) => {
-				console.error(`[Brevity] ${error.message}`);
+			.catch(() => {
+				console.error('[Brevity] Workspace operation failed.');
 				return null;
 			});
 		return pendingSetup;
@@ -100,11 +133,22 @@ function activate(context) {
 	const activateCommand = vscode.commands.registerCommand('brevity.activate', async () => {
 		const result = await queue(activateBrevity);
 		if (result && result.ok) {
-			vscode.window.showInformationMessage(
-				result.skillConflict
-					? "A command skill already exists at Brevity's workspace path and was left untouched."
-					: 'Brevity is installed in this workspace. Restart Copilot CLI to load the skill.',
-			);
+			const notices = [];
+			if (result.skillConflict) {
+				notices.push("An existing command skill at Brevity's path was left untouched.");
+			}
+			if (result.repositoryMapUnavailable) {
+				notices.push(
+					'The repository-map hook could not be installed safely; check the extension host log.',
+				);
+			}
+			if (notices.length > 0) {
+				vscode.window.showWarningMessage(`Brevity was activated. ${notices.join(' ')}`);
+			} else {
+				vscode.window.showInformationMessage(
+					'Brevity is installed in this workspace. Restart Copilot CLI to load the skill and repository map.',
+				);
+			}
 		} else if (result && result.reason === 'workspace') {
 			vscode.window.showWarningMessage('Open a workspace before activating Brevity.');
 		} else {
@@ -115,11 +159,17 @@ function activate(context) {
 	const removeCommand = vscode.commands.registerCommand('brevity.remove', async () => {
 		const result = await queue(removeBrevity);
 		if (result && result.ok) {
-			vscode.window.showInformationMessage(
-				result.removed
-					? 'Brevity was removed from this workspace.'
-					: 'Brevity is not installed in this workspace.',
-			);
+			if (result.repositoryMapError) {
+				vscode.window.showWarningMessage(
+					'The repository-map hook could not be safely removed; check the extension host log.',
+				);
+			} else {
+				vscode.window.showInformationMessage(
+					result.removed
+						? 'Brevity was removed from this workspace.'
+						: 'Brevity is not installed in this workspace.',
+				);
+			}
 		} else if (result && result.reason === 'workspace') {
 			vscode.window.showWarningMessage('Open the workspace you want to remove Brevity from.');
 		} else {
@@ -130,11 +180,23 @@ function activate(context) {
 	context.subscriptions.push(
 		activateCommand,
 		removeCommand,
-		vscode.workspace.onDidChangeWorkspaceFolders((event) => {
-			if (event.added.length > 0) {
-				queue(() => removeLegacyHooks(event.added));
+		vscode.workspace.onDidChangeWorkspaceFolders((event) => queue(async () => {
+			if (event.removed.length > 0) {
+				await Promise.all(event.removed.map((folder) => removeWorkspaceRepositoryMapCache({
+					storageDirectory: context.globalStorageUri.fsPath,
+					workspaceRoot: folder.uri.fsPath,
+				})));
+				repositoryMapHookManager.workspaceFolders = event.removed;
+				await repositoryMapHookManager.uninstallWorkspace();
 			}
-		}),
+			if (event.added.length > 0) {
+				await removeLegacyHooks(event.added);
+				if (brevityActivated) {
+					repositoryMapHookManager.workspaceFolders = event.added;
+					await repositoryMapHookManager.installWorkspace();
+				}
+			}
+		})),
 	);
 
 	queue(cleanPreviousInstallations);
