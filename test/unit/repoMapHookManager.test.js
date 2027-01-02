@@ -12,6 +12,8 @@ const {
 	RepositoryMapHookManager,
 } = require('../../src/core/repoMap/hookManager');
 
+const runnerPath = path.join('extension path', 'src', 'core', 'repoMap', 'promptHook.js');
+
 async function createWorkspace() {
 	const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'brevity-map-hook-'));
 	return {
@@ -23,7 +25,7 @@ async function createWorkspace() {
 function createManager(root, output = () => {}, fileSystem = fsPromises) {
 	return new RepositoryMapHookManager({
 		workspaceFolders: [root],
-		runnerPath: path.join('extension path', 'src', 'core', 'repoMap', 'promptHook.js'),
+		runnerPath,
 		cacheDirectory: path.join(root, 'extension storage'),
 		output,
 		fileSystem,
@@ -44,8 +46,8 @@ test('installs an atomic workspace hook and removes only its owned file', async 
 		const [entry] = configuration.hooks[HOOK_EVENT];
 		assert.equal(configuration.version, 1);
 		assert.equal(entry.type, 'command');
-		assert.ok(entry.bash.includes("'extension path/src/core/repoMap/promptHook.js'"));
-		assert.ok(entry.powershell.includes("'extension path/src/core/repoMap/promptHook.js'"));
+		assert.ok(entry.bash.includes(`'${runnerPath}'`));
+		assert.ok(entry.powershell.includes(`'${runnerPath}'`));
 		assert.equal(entry.env[HOOK_MARKER_ENV], HOOK_MARKER);
 		assert.equal(entry.env[CACHE_DIRECTORY_ENV], path.join(workspace.root, 'extension storage'));
 		assert.equal(entry.timeoutSec, 30);
